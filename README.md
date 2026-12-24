@@ -2,7 +2,33 @@
 
 A lightweight Model Context Protocol (MCP) server that lets ChatGPT collaborate with Claude through the Anthropic API. Use Claude as an independent reviewer, a discussion partner, or a delegated creator without manually copying prompts and responses between applications.
 
-**Status:** Planning / pre-implementation. The tools and workflows below describe the intended behavior, not currently available functionality.
+**Status:** M0 file-transfer probe. The Claude collaboration and CAD workflows below are still planned. See the [M0 development and test plan](docs/M0-FILE-TRANSFER.md) and [compatibility report](docs/COMPATIBILITY.md) for the implemented probe and observed results.
+
+## Current implementation: file-transfer probe
+
+**Live test endpoint:** https://claude-mcp-plum.vercel.app/mcp. The synthetic test window runs through December 27, 2026 at 5 p.m. MST. See [connection instructions and measured results](docs/COMPATIBILITY.md).
+
+The initial server tests file transport before adding Claude, a database, or a CAD engine. It exposes `ping`, `inspect_file`, `inspect_files`, and `return_test_file`. Inspection downloads actual bytes and reports their size and SHA-256; it does not store or echo uploaded contents. Returned artifacts are built-in synthetic fixtures.
+
+```bash
+npm ci
+npm run check
+npm run build
+```
+
+For local development, set `PROBE_BEARER_TOKEN` and `PROBE_PUBLIC_ORIGIN` as described in [.env.example](.env.example), then run `npm run dev`. A local `/mcp` endpoint is not automatically accessible to ChatGPT.
+
+For a deployed server, run the direct SDK smoke test with `PROBE_URL` set to its HTTPS `/mcp` URL. `PROBE_BEARER_TOKEN` is optional only while the explicitly configured synthetic test window is active; `PROBE_REPORT_PATH` optionally saves the measured JSON report.
+
+```bash
+PROBE_URL=https://YOUR-DEPLOYMENT/mcp npm run smoke
+```
+
+**A passing SDK test does not establish native ChatGPT file transfer.** The compatibility report tracks ChatGPT-generated files, manually uploaded files, image display, and returned-file reuse separately. Follow its connection instructions and test prompts to complete the native checks.
+
+The default server requires a bearer token and fails closed when it is missing. A separate M0 mode permits anonymous synthetic tests only until `PROBE_PUBLIC_TEST_UNTIL` (at most seven days ahead). Those files must contain `CLAUDE_MCP_PROBE_V1` within their first 1,024 bytes. This marker is a test-scope check, not user authentication. Production OAuth and real designs remain outside this probe.
+
+Large synthetic download fixtures are generated into `public/fixtures` at build time and served by Vercel's static CDN. They are not uploaded user models, and generated payload files are not committed to Git.
 
 ## Goals
 
@@ -79,7 +105,7 @@ Uploaded content is sent to Anthropic as needed for the task. Keep API keys serv
 
 See [Implementation plan](docs/IMPLEMENTATION.md) for the technical contracts, file exchange, execution boundaries, budget handling, test plan, and milestones.
 
-The first milestone is a working text-only multi-turn discussion inside ChatGPT. Multimodal review and actual CAD generation follow in small increments. ChatGPT account/surface support and file round-tripping must be verified before promising seamless integration.
+M0 first verifies transport using the small file-transfer probe. M1 adds text-only multi-turn discussion; multimodal review and actual CAD generation follow in small increments. ChatGPT account/surface support and file round-tripping must be verified before promising seamless integration.
 
 ## References
 
