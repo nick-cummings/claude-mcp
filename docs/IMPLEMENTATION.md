@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Status:** Proposed design, not implemented. The goal is a small, general-purpose Claude bridge with a useful CAD workflow, not a multi-agent platform.
+**Status:** Proposed production design. M0 now has a separate [file-transfer probe plan](M0-FILE-TRANSFER.md) and [measured compatibility report](COMPATIBILITY.md). The Claude and CAD functionality below remains unimplemented. The goal is a small, general-purpose Claude bridge with a useful CAD workflow, not a multi-agent platform.
 
 ## 1. Scope and decisions
 
@@ -292,6 +292,8 @@ For a new model, use mode create, omit the session ID if starting from scratch, 
 ## 10. Milestones and acceptance criteria
 
 ### M0 — Compatibility and skeleton
+
+M0 is split into the **file-transfer probe** described in [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md), and subsequent production-authentication/provider validation. The probe makes no Claude API calls and holds no model credentials or user artifacts. Its explicitly expiring anonymous mode is limited to marked synthetic data; it does not implement or satisfy the production OAuth requirements in section 8. A static bearer token is for SDK/local testing, since ChatGPT does not accept custom API keys. Native ChatGPT results must come from an installed plugin, not a direct SDK request. See [COMPATIBILITY.md](COMPATIBILITY.md) for completed checks and remaining gates.
 
 - [ ] Initialize strict TypeScript, lint/typecheck/test scripts, minimal MCP endpoint and configuration.
 - [ ] Test a harmless echo tool from ChatGPT using supported authentication and transport.
