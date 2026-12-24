@@ -63,17 +63,17 @@ Documentation does not settle generated-file eligibility on this surface.
 
 ## Stages and gates
 
-- [ ] **A — Implement:** strict TypeScript, schema validation, bounded downloads,
+- [x] **A — Implement:** strict TypeScript, schema validation, bounded downloads,
   synthetic fixtures, default authentication, expiring test mode, and test scripts.
-- [ ] **B — Verify server:** run unit and SDK integration tests locally. Review
+- [x] **B — Verify server:** run unit and SDK integration tests locally. Review
   URL restrictions, timeouts, streaming byte limits, error redaction, and auth.
-- [ ] **C — Deploy:** deploy the tested revision to Vercel and repeat SDK tests
+- [x] **C — Deploy:** deploy the tested revision to Vercel and repeat SDK tests
   against its HTTPS endpoint. Record the commit and deployment identifiers.
 - [ ] **D — Connect ChatGPT:** add the endpoint as a custom MCP server, inspect
   discovered metadata, install the plugin, and start a fresh chat with it enabled.
 - [ ] **E — Native client tests:** run the applicable C-series tests below. Stop
   dependent tests when connectivity, authentication, or file eligibility blocks them.
-- [ ] **F — Report:** commit nonsecret evidence and an explicit supported/blocked/
+- [x] **F — Report:** commit nonsecret evidence and an explicit supported/blocked/
   untested conclusion. Do not mark M0's native file-transfer objective complete
   based only on B or C.
 

@@ -120,6 +120,10 @@ try {
     assert.equal(result.isError, true);
     return { rejected: true };
   });
+} catch {
+  checks.push({ name: 'connect to MCP endpoint', outcome: 'FAIL', detail: 'Could not initialize the connection. Check the public production domain, endpoint, and authentication.' });
+  console.error('FAIL connect to MCP endpoint');
+  process.exitCode = 1;
 } finally {
   await client.close().catch(() => undefined);
   const report = {

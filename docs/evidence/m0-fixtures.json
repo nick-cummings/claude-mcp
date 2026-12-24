@@ -1,0 +1,44 @@
+[
+  {
+    "name": "probe.txt",
+    "bytes": 131,
+    "sha256": "b4482cdd9aec42af303530f06f0997a5c681550ac5d717a33b1f820bca82bfd9",
+    "mime_type": "text/plain"
+  },
+  {
+    "name": "cube.scad",
+    "bytes": 54,
+    "sha256": "1ea01569ba40031e675cefc81ddcc494d0ac63129389ae21e5dd9f2a756cdac7",
+    "mime_type": "text/plain"
+  },
+  {
+    "name": "cube.stl",
+    "bytes": 684,
+    "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+    "mime_type": "model/stl"
+  },
+  {
+    "name": "marker.png",
+    "bytes": 372,
+    "sha256": "161c6a172cff078d84cb68e3a462a1610dba846f39bce9dd2397575d72a549bd",
+    "mime_type": "image/png"
+  },
+  {
+    "name": "payload-1m.bin",
+    "bytes": 1048576,
+    "sha256": "5599896efa0eccfb63da160b6211184b997826e691d573ea231c42bd8efbb56a",
+    "mime_type": "application/octet-stream"
+  },
+  {
+    "name": "payload-5m.bin",
+    "bytes": 5242880,
+    "sha256": "a8952262f5932ba4387454922fcc080b5fb1aa50074efb1e733536c9ba529be7",
+    "mime_type": "application/octet-stream"
+  },
+  {
+    "name": "payload-20m.bin",
+    "bytes": 20971520,
+    "sha256": "814d91f96dd568832c4fecd2596b3459abb6550718bdf7a0700ea261bd9f59e5",
+    "mime_type": "application/octet-stream"
+  }
+]

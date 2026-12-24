@@ -6,6 +6,8 @@ A lightweight Model Context Protocol (MCP) server that lets ChatGPT collaborate 
 
 ## Current implementation: file-transfer probe
 
+**Live test endpoint:** https://claude-mcp-plum.vercel.app/mcp. The synthetic test window runs through December 27, 2026 at 5 p.m. MST. See [connection instructions and measured results](docs/COMPATIBILITY.md).
+
 The initial server tests file transport before adding Claude, a database, or a CAD engine. It exposes `ping`, `inspect_file`, `inspect_files`, and `return_test_file`. Inspection downloads actual bytes and reports their size and SHA-256; it does not store or echo uploaded contents. Returned artifacts are built-in synthetic fixtures.
 
 ```bash
