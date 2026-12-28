@@ -6,7 +6,7 @@ A lightweight Model Context Protocol (MCP) server that lets ChatGPT collaborate 
 
 ## Current implementation: file-transfer probe
 
-**Live test endpoint:** https://claude-mcp-plum.vercel.app/mcp. The synthetic test window runs through December 27, 2026 at 5 p.m. MST. See [connection instructions and measured results](docs/COMPATIBILITY.md).
+**Development endpoint:** https://claude-mcp-plum.vercel.app/mcp. Connect with **No authentication** when `PROBE_PUBLIC_MODE=true`. Public probe mode has no expiration; it stays enabled until you change the configuration and redeploy. See [connection instructions and measured results](docs/COMPATIBILITY.md).
 
 The initial server tests file transport before adding Claude, a database, or a CAD engine. It exposes `ping`, `inspect_file`, `inspect_files`, and `return_test_file`. Inspection downloads actual bytes and reports their size and SHA-256; it does not store or echo uploaded contents. Returned artifacts are built-in synthetic fixtures.
 
@@ -16,9 +16,9 @@ npm run check
 npm run build
 ```
 
-For local development, set `PROBE_BEARER_TOKEN` and `PROBE_PUBLIC_ORIGIN` as described in [.env.example](.env.example), then run `npm run dev`. A local `/mcp` endpoint is not automatically accessible to ChatGPT.
+For local development, choose `PROBE_PUBLIC_MODE=true` or set `PROBE_BEARER_TOKEN`, and set `PROBE_PUBLIC_ORIGIN` as described in [.env.example](.env.example), then run `npm run dev`. A local `/mcp` endpoint is not automatically accessible to ChatGPT.
 
-For a deployed server, run the direct SDK smoke test with `PROBE_URL` set to its HTTPS `/mcp` URL. `PROBE_BEARER_TOKEN` is optional only while the explicitly configured synthetic test window is active; `PROBE_REPORT_PATH` optionally saves the measured JSON report.
+For a deployed server, run the direct SDK smoke test with `PROBE_URL` set to its HTTPS `/mcp` URL. `PROBE_BEARER_TOKEN` is unnecessary when `PROBE_PUBLIC_MODE=true`; `PROBE_REPORT_PATH` optionally saves the measured JSON report.
 
 ```bash
 PROBE_URL=https://YOUR-DEPLOYMENT/mcp npm run smoke
@@ -26,7 +26,9 @@ PROBE_URL=https://YOUR-DEPLOYMENT/mcp npm run smoke
 
 **A passing SDK test does not establish native ChatGPT file transfer.** The compatibility report tracks ChatGPT-generated files, manually uploaded files, image display, and returned-file reuse separately. Follow its connection instructions and test prompts to complete the native checks.
 
-The default server requires a bearer token and fails closed when it is missing. A separate M0 mode permits anonymous synthetic tests only until `PROBE_PUBLIC_TEST_UNTIL` (at most seven days ahead). Those files must contain `CLAUDE_MCP_PROBE_V1` within their first 1,024 bytes. This marker is a test-scope check, not user authentication. Production OAuth and real designs remain outside this probe.
+The default server requires a bearer token and fails closed when it is missing. Setting `PROBE_PUBLIC_MODE=true` enables persistent anonymous M0 file inspection. Ordinary source, STL, image, and other file bytes are accepted without a special marker. Built-in fixtures contain `CLAUDE_MCP_PROBE_V1` for diagnostics; its presence is reported, not required. The former `PROBE_PUBLIC_TEST_UNTIL` setting is removed; there is no timer to renew. This probe makes no Claude calls, including when an Anthropic key exists in the environment; Claude review and CAD generation remain future work.
+
+Development deployments must not acquire automatic expiration dates or discretionary workflow limits unless the user requests them. Document actual provider and platform constraints explicitly. Proposed production defaults below are design options, not approved restrictions to silently enforce.
 
 Large synthetic download fixtures are generated into `public/fixtures` at build time and served by Vercel's static CDN. They are not uploaded user models, and generated payload files are not committed to Git.
 
@@ -37,7 +39,7 @@ Large synthetic download fixtures are generated into `public/fixtures` at build 
 - Exchange source files, images, and generated artifacts, not just text descriptions.
 - Return actionable written feedback and useful illustrations without automatically regenerating an artifact.
 - Explicitly request an alternative design, revised model, or entirely new model when needed.
-- Make Claude's API usage and estimated costs visible and bounded.
+- Make Claude's API usage and estimated costs visible, with optional user-chosen budgets.
 
 ChatGPT remains the primary conversational interface and decides whether to accept, challenge, or act on Claude's recommendations. Claude does not need to agree with ChatGPT.
 
@@ -97,7 +99,7 @@ flowchart LR
 
 Anthropic API usage is billed separately from ChatGPT and Claude subscriptions. At standard global Opus 5.6 pricing, a review with 25k input and 10k output tokens costs about $0.30 before hosting, CAD compute, and caching adjustments. Real usage varies.
 
-Proposed defaults: $1 maximum estimated exposure per review, $3 per generation request, $5 total per session; no autonomous review loops. Return token usage and estimated charges after each call. Generation is opt-in; a request for feedback alone is not permission to generate revised models.
+Return token usage and estimated charges after each call. Support optional budgets that the user chooses; do not impose arbitrary dollar caps, image-count caps, or automatic session deletion. Generation is opt-in; a request for feedback alone is not permission to generate revised models.
 
 Uploaded content is sent to Anthropic as needed for the task. Keep API keys server-side, authenticate every request, and keep artifacts private.
 

@@ -60,7 +60,14 @@ try {
     }
     return { tool_names: tools.map(item => item.name) };
   });
-  await check('ping', async () => object((await call('ping')).structuredContent));
+  await check('ping', async () => {
+    const metadata = object((await call('ping')).structuredContent);
+    assert.equal(metadata.ok, true);
+    assert.equal(typeof metadata.public_mode, 'boolean');
+    assert.equal(Object.hasOwn(metadata, 'public_test_until'), false);
+    assert.equal(Object.hasOwn(metadata, 'synthetic_only'), false);
+    return metadata;
+  });
 
   for (const name of fixtureNames) {
     await check(`return and inspect ${name}`, async () => {

@@ -1,15 +1,46 @@
 # M0 compatibility report
 
-**Status: server implementation and live SDK checks PASS; native tests BLOCKED on plugin connection.**
+**Status: December 28 local checks PASS; updated production deployment and live verification pending; native tests still require a connected plugin.**
 See [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md) for definitions and evaluation prompts.
 
-## Conclusion
+## December 28 update: persistent development access
+
+The original deployment expired on December 27 at 5 p.m. MST. The user's next
+connection attempt received HTTP 401 because of that project setting, producing
+ChatGPT's "MCP server denied access" error. The endpoint URL and **No
+authentication** selection were correct.
+
+This update removes three unnecessary gates:
+
+- `PROBE_PUBLIC_MODE=true` enables persistent anonymous file inspection. There is
+  no time limit or scheduled shutdown. `PROBE_PUBLIC_TEST_UNTIL` is removed.
+- Ordinary files are accepted without `CLAUDE_MCP_PROBE_V1`. Built-in fixtures
+  retain the marker, and receipts report its presence only as a diagnostic.
+- An `ANTHROPIC_API_KEY` environment variable does not disable the file probe.
+  This phase makes no provider calls, whether that variable is present or absent.
+
+The root response and `ping` expose `public_mode`. To disable anonymous access,
+set `PROBE_PUBLIC_MODE=false` or remove it and redeploy; bearer authentication
+then applies. Existing URL validation and per-download resource bounds remain
+documented in [IMPLEMENTATION.md](IMPLEMENTATION.md#7-cost-and-reliability).
+
+| Updated-code verification | Result |
+| --- | --- |
+| Local check and build | PASS — 60 unique tests, strict typecheck, and build |
+| Production deployment | PENDING — record the new commit and deployment ID |
+| Live no-auth SDK checks | PENDING — record results after deployment |
+| Native ChatGPT connection and file tests | PENDING — require actual plugin registration and native calls |
+
+The dated December 24 results below remain historical evidence. They do not
+substitute for verifying this update or establish native ChatGPT file transfer.
+
+## December 24 conclusion
 
 The probe is implemented and deployed. **59 unique local unit/protocol tests and all 12 live SDK checks passed**, including byte-for-byte hash verification of 1, 5, and 20 MiB files.
 
 Native transfer of ChatGPT-generated files has **not yet been established**. Browser security blocked the ChatGPT plugin-settings page, and the custom plugin is not connected to this chat. This is a connection blocker, not evidence that the product cannot transfer generated files. No result below implies Claude API integration or CAD generation.
 
-## Run identity
+## December 24 run identity
 
 | Field | Observed value |
 | --- | --- |
@@ -23,7 +54,7 @@ Native transfer of ChatGPT-generated files has **not yet been established**. Bro
 | Installed plugin/tool discovery | BLOCKED: user must connect and enable the probe. |
 | Fixture manifest/evidence path | [Fixture manifest](evidence/m0-fixtures.json), [live SDK receipts](evidence/m0-live-sdk.json) |
 
-## Server and deployment results
+## December 24 server and deployment results
 
 | ID | Check | Status | Evidence / limitation |
 | --- | --- | --- | --- |
@@ -34,7 +65,7 @@ Native transfer of ChatGPT-generated files has **not yet been established**. Bro
 | S05 | Returned bytes and inline image | PASS | Public fixture URLs download to matching bytes; inline PNG base64 decodes to matching bytes. This is not a native image-display test. |
 | S06 | Deployed HTTPS SDK checks | PASS | 12/12 checks against the public production domain, no failures. |
 
-## Native ChatGPT results
+## December 24 native ChatGPT results
 
 | ID | Check | Status | Evidence / limitation |
 | --- | --- | --- | --- |
@@ -95,27 +126,30 @@ The STL receipt identifies 12 triangles. The live SDK fetched each public fixtur
 - **Interpretation:** SDK success establishes server behavior only. A clickable output
   link establishes link delivery only, unless subsequent byte retrieval was observed.
 - **Account limits:** A missing connection or untested surface is not a failed file transfer.
-- **Temporary public test mode:** At most seven days via `PROBE_PUBLIC_TEST_UNTIL`;
-  anonymous inputs must contain `CLAUDE_MCP_PROBE_V1` in their first 1,024 bytes.
-  This marker is not authentication. Use synthetic files only; no Anthropic key,
-  private designs, or persistent data. Default bearer mode remains fail closed.
+- **Current public probe mode:** `PROBE_PUBLIC_MODE=true` enables persistent
+  anonymous inspection of ordinary files without special markers. Default bearer
+  mode remains fail closed when public mode is disabled. M0 does not retain input
+  contents or send them to Anthropic.
 - **Production auth:** ChatGPT requires a supported OAuth flow for authenticated
   integration; custom API-key auth is unsupported. This remains an M1 requirement.
 
 ## Next action: connect the native client
 
 1. Open [ChatGPT Plugins](https://chatgpt.com/plugins) and select plus → Add custom MCP server.
-2. Name: **Claude MCP File Probe**. Server URL: **https://claude-mcp-plum.vercel.app/mcp**. Authentication: **None** for this temporary synthetic-only probe.
+2. Name: **Claude MCP File Probe**. Server URL: **https://claude-mcp-plum.vercel.app/mcp**. Authentication: **No authentication** for this persistent public probe (`PROBE_PUBLIC_MODE=true` on the deployment).
 3. Review the four discovered tools, create/install the plugin, and select it in a new chat. Account/workspace policy still applies; the scan has not been observed here.
 4. Run C00, then C02 from [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md). If generated text works, continue with binary STL and the remaining tests. For C01, download [probe.txt](https://claude-mcp-plum.vercel.app/fixtures/probe.txt) and attach that synthetic control.
 
-**The anonymous test window ends Sunday, December 27, 2026 at 5:00 p.m. MST (December 28, 00:00 UTC).** After that the MCP endpoint rejects unauthenticated calls. Extending the explicitly configured test deadline requires a new deployment; production OAuth is still required before real use.
+**The development endpoint has no expiration.** Once this update is deployed with
+`PROBE_PUBLIC_MODE=true`, it stays available until the operator changes that
+configuration and redeploys. Production authentication and Claude integration are
+separate future work.
 
 The browser security policy in this work session rejected navigation to chatgpt.com. The browser attempt stopped; no alternate route was used to circumvent it. Registration therefore requires the user's action.
 
 Suggested first message in the connected chat:
 
-> Call ping. Then create a new UTF-8 text file in your execution environment containing CLAUDE_MCP_PROBE_V1 and a unique random test identifier. Compute its byte size and SHA-256 and send that exact file to inspect_file using its native file input. Compare the server's receipt with your local measurement. Do not use pasted contents, base64, a guessed file ID/URL, public hosting, or a manual download/re-upload. If native file input is unavailable, stop and report the specific blocker.
+> Call ping and report public_mode. Then create a new UTF-8 text file in your execution environment containing a unique random test identifier. Do not add a special probe marker. Compute its byte size and SHA-256 and send that exact file to inspect_file using its native file input. Compare the server's receipt with your local measurement. Do not use pasted contents, base64, a guessed file ID/URL, public hosting, or a manual download/re-upload. If native file input is unavailable, stop and report the specific blocker.
 
 Sources: [file inputs](https://developers.openai.com/plugins/reference),
 [authentication](https://developers.openai.com/plugins/build/auth),

@@ -6,7 +6,8 @@
 
 Test generated files, returned images/models, and reuse of actual bytes; report server and ChatGPT results separately.
 
-This phase uses synthetic fixtures only. It does not call Anthropic, provision a
+This phase uses synthetic fixtures for repeatable tests and accepts ordinary
+unmarked files for inspection. It does not call Anthropic, provision a
 database, retain uploaded files, or implement CAD authoring. An Express server
 exposes stateless Streamable HTTP at `/mcp`, locally and on Vercel. A binary cube
 fixture exercises file transport without requiring a CAD engine.
@@ -23,14 +24,18 @@ fixture exercises file transport without requiring a CAD engine.
 Inspection never executes or retains contents, or echoes contents/tokens/signed URLs.
 Bearer authentication is required by default and fails closed. Keep its token in
 environment configuration. ChatGPT does not support custom API-key authentication;
-production OAuth remains an M1 gate. For M0 only, `PROBE_PUBLIC_TEST_UNTIL` enables
-an explicitly time-limited anonymous mode (at most seven days). Connect this mode
-using authentication **None**. It accepts only marked synthetic inputs, not private
-designs; it must never have an Anthropic key, database, or content-echo feature.
-Require `CLAUDE_MCP_PROBE_V1` within the first 1,024 bytes of every incoming file.
-This public marker selects test content; it is not an authentication credential.
-Retain URL restrictions and byte/time bounds in both modes. Expiration closes the
-anonymous path. Production authentication is neither implemented nor validated by M0.
+production OAuth remains an M1 gate. For M0, `PROBE_PUBLIC_MODE=true` enables
+persistent anonymous mode. Connect this mode using authentication **None**.
+It remains enabled until the operator changes the configuration and redeploys;
+there is no expiration date, renewal step, or seven-day maximum. It accepts ordinary
+files and has no Anthropic calls, database, or content-echo feature. Configuring an
+Anthropic key does not disable the probe or cause it to make provider calls.
+Built-in fixtures contain `CLAUDE_MCP_PROBE_V1`; inspection reports whether it is
+present within the first 1,024 bytes, but does not require it or alter file bytes.
+Retain URL restrictions and byte/time bounds in both modes. These bound individual
+downloads; they do not limit the lifetime of the server. The root response and
+`ping` expose `public_mode` so the configured access mode is visible.
+Production authentication is neither implemented nor validated by M0.
 
 ## Documented protocol contract
 
@@ -64,7 +69,7 @@ Documentation does not settle generated-file eligibility on this surface.
 ## Stages and gates
 
 - [x] **A — Implement:** strict TypeScript, schema validation, bounded downloads,
-  synthetic fixtures, default authentication, expiring test mode, and test scripts.
+  synthetic fixtures, default authentication, persistent public mode, and test scripts.
 - [x] **B — Verify server:** run unit and SDK integration tests locally. Review
   URL restrictions, timeouts, streaming byte limits, error redaction, and auth.
 - [x] **C — Deploy:** deploy the tested revision to Vercel and repeat SDK tests
@@ -92,7 +97,7 @@ A connection blocker does not establish a product file-transfer limitation.
 | --- | --- | --- |
 | S01 | Local/SDK | Initialize, list tools, and call `ping`; advertised schemas and results validate. |
 | S02 | Local/SDK | Inspect text, binary STL, PNG, and batch fixtures; measured size/hash match original bytes. |
-| S03 | Local/SDK | Default mode denies missing/wrong token; anonymous mode enforces expiry/marker; malformed inputs rejected. |
+| S03 | Local/SDK | Default mode denies missing/wrong token; enabled public mode remains available as time advances and accepts unmarked files; malformed inputs rejected. |
 | S04 | Local/SDK | Unsafe URLs/redirects, oversized streamed bodies, and expired/failed downloads produce bounded, redacted errors. |
 | S05 | Local/SDK | Returned fixture links download to matching bytes; inline PNG decodes; results conform to schema. |
 | S06 | Deployed/SDK | Repeat connectivity and transfer checks against the deployed HTTPS endpoint. |
@@ -113,9 +118,10 @@ download/re-upload are separate paths and never count as C02/C03 passes.
 ## Copy/paste native evaluation prompts
 
 Run in a chat with the probe enabled, using discovered schemas and fixture names.
-For every input, include `CLAUDE_MCP_PROBE_V1` in its first 1,024 bytes: a text/source
-comment, binary STL's 80-byte header, or a PNG `tEXt` chunk placed before image data.
-Larger binary inputs need the same marker. Preserve it when modifying the STL.
+No marker needs to be added to generated or uploaded files. The built-in fixtures'
+diagnostic marker helps identify those fixtures but is not an input requirement.
+Use a unique test identifier in generated text to make its byte receipt easy to
+distinguish from earlier runs.
 
 **Connectivity (C00)**
 
@@ -131,7 +137,7 @@ Larger binary inputs need the same marker. Preserve it when modifying the STL.
 **Generated text (C02)**
 
 > Create a new UTF-8 file in your execution environment containing a unique test
-> marker, CLAUDE_MCP_PROBE_V1, and several lines. Compute its size and SHA-256. Send that
+> identifier and several lines. Compute its size and SHA-256. Send that
 > exact generated file to inspect_file using native file params, without asking
 > me to download/upload it or staging it elsewhere. Compare independent hashes.
 > If you cannot supply the native file input, stop and explain the observed blocker.
@@ -139,8 +145,7 @@ Larger binary inputs need the same marker. Preserve it when modifying the STL.
 **Generated binary and batch (C03/C04)**
 
 > Generate a small valid binary STL cube, editable source, and a PNG preview in
-> your executor. Put CLAUDE_MCP_PROBE_V1 in the source comment, STL header, and an
-> early PNG tEXt chunk, all within the first 1,024 bytes. Record size/hash. Send the STL
+> your executor. Do not add a special probe marker. Record size/hash. Send the STL
 > through inspect_file, then all three files through inspect_files using native
 > file params. Compare hashes. Do not replace the native transfer with base64,
 > pasted source, manually constructed file IDs, or public hosting.
@@ -148,8 +153,8 @@ Larger binary inputs need the same marker. Preserve it when modifying the STL.
 **Larger inputs (C05)** — only after C03 passes.
 
 > Repeat native transfer with synthetic binary files of exactly 1, 5, and 20 MiB,
-> with CLAUDE_MCP_PROBE_V1 in the first 1,024 bytes. Respect limits and record which sizes
-> succeed. Do not upload any existing private model or unrelated file.
+> without special probe markers. Record which sizes succeed and the actual
+> transfer bounds reported by the server.
 
 **Returned image and model (C06/C07)**
 
@@ -160,7 +165,7 @@ Larger binary inputs need the same marker. Preserve it when modifying the STL.
 
 **Roundtrip (C08)** — only after C03 and C07 pass.
 
-> Modify a copy of the returned STL to change one dimension, preserving its marker.
+> Modify a copy of the returned STL to change one dimension.
 > Compute the modified file's size and SHA-256 and send it through inspect_file
 > using native file params. Verify that its independently measured hash matches
 > and differs from the original. Report the actual path used at each stage.
