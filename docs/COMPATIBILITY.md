@@ -1,7 +1,61 @@
 # M0 compatibility report
 
-**Status: December 28 local checks and deployed no-auth SDK checks PASS; native tests still require a connected plugin.**
+**Status: generated-file transfer and an STL edit-and-return roundtrip PASS through the installed ChatGPT plugin. Ten executed native checks passed; one manual-upload control was not run. Claude integration remains planned.**
 See [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md) for definitions and evaluation prompts.
+
+## December 28 native ChatGPT results
+
+The user installed the Claude MCP plugin, and its tools were invoked in this
+ChatGPT web Work session. **ChatGPT can send files generated in its executor to
+this custom MCP server without a manual upload.** The server independently
+reported matching byte counts and SHA-256 hashes for fresh text, binary STL,
+editable source, PNG, and generated binary files up to 20 MiB.
+
+The native run was recorded on December 28, 2026 at 4:11 p.m. MST
+(23:11:25.187 UTC). It used runtime commit
+`a2e4dc007c7e431cf92e5de9b7b1355657003df5` and deployment
+`dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa`. Full hashes, byte receipts, invocation paths,
+and observations are in [the native evidence](evidence/m0-native-2026-12-28.json).
+
+| ID | Native check | Result | Evidence |
+| --- | --- | --- | --- |
+| C00 | Installed plugin connection | PASS | `ping` returned `ok: true`, `public_mode: true`, and the expected fixtures. |
+| C01 | Manually user-uploaded text control | NOT RUN | No manually uploaded text fixture was supplied; generated files were tested directly. |
+| C02 | Fresh executor-generated text | PASS | 229 bytes; local and server hashes match. |
+| C03 | Fresh executor-generated binary STL | PASS | 684 bytes, 12 triangles, 20 × 30 × 10 mm cuboid; local and server hashes match. |
+| C04 | Generated source/STL/PNG batch | PASS | 127-byte source, 684-byte STL, and 73,093-byte PNG all match independent byte counts and hashes. |
+| C05a | Generated 1 MiB binary | PASS | 1,048,576 bytes; hash matches. |
+| C05b | Generated 5 MiB binary | PASS | 5,242,880 bytes; hash matches. |
+| C05c | Generated 20 MiB binary | PASS | 20,971,520 bytes; hash matches. The three size fixtures were transferred together through the file-array input. |
+| C06 | Returned image visibility | PASS | Inline PNG was visible: red upper left, green upper right, blue lower left, yellow lower right, divided by a black cross. |
+| C07 | Returned STL retrieval and inspection | PASS | The resource link was downloaded into the executor; 684 bytes, 12 triangles, 20 × 20 × 20 mm, and hash match. |
+| C08 | Edit returned STL and send it back | PASS | X dimension changed from 20 to 30 mm, producing a 30 × 20 × 20 mm solid. The new hash differs from the original and matches the server receipt. |
+
+### What the tested path establishes
+
+The MCP server still advertises file objects with `openai/fileParams`. In this
+ChatGPT session, the installed tools exposed `inspect_file.file` as an absolute
+local path string and `inspect_files.files` as an array of paths. Existing
+executor files were supplied through those arguments, and ChatGPT handled the
+transfer. No manual upload, Library staging, pasted content, base64 fallback,
+external hosting, fabricated file ID, or fabricated download URL was used.
+All newly generated incoming files were unmarked ordinary files.
+
+The returned PNG arrived as inline MCP image content. The returned STL arrived
+as a standard MCP resource link and was fetched using executor HTTPS before
+editing. **Automatic import of a returned file as a reusable ChatGPT attachment
+was not tested.** The STL's millimeter interpretation follows the fixture's
+declared units; STL itself does not encode a unit system.
+
+These observations apply to this ChatGPT web Work session. The manual-uploaded
+text control, other ChatGPT surfaces, paid Claude calls, and Claude CAD
+generation remain untested. No additional approval step surfaced to the
+assistant during these calls; the user's confirmation UI was not independently
+observed. The probe made **zero Anthropic calls**, with **$0 in Claude API cost**.
+
+The generated-file compatibility objective is now established, so the project
+can proceed to the planned Claude collaboration implementation. This result
+does not claim that Claude review or CAD generation has already been built.
 
 ## December 28 update: persistent development access
 
@@ -31,14 +85,14 @@ documented in [IMPLEMENTATION.md](IMPLEMENTATION.md#7-cost-and-reliability).
 | Live no-auth SDK checks | PASS — 12/12 checks, including discovery, ping, all seven fixture downloads, STL/source/PNG batch, and negative URL cases; [measured receipts](evidence/m0-live-sdk-2026-12-28.json) |
 | Direct HTTP access check | PASS — root reports `public_mode: true`; MCP initialize returns HTTP 200 with ChatGPT Origin and no Authorization header; [access evidence](evidence/m0-access-2026-12-28.json) |
 | GitHub Actions | PASS — clean install, check, and build on the deployed source; [PR run](https://github.com/nick-cummings/claude-mcp/actions/runs/52404489270) |
-| Native ChatGPT connection and file tests | PENDING — require actual plugin registration and native calls |
+| Native ChatGPT connection and file tests | PASS for 10 executed checks; C01 manual-uploaded text NOT RUN; see the native results above |
 
 The Vercel project now has `PROBE_PUBLIC_MODE=true` for production and preview.
 The old expiration variable was renamed rather than extended; no expiration
 setting remains in the project configuration. The source revision above is the
 deployed runtime; subsequent documentation commits record these measured results.
-Direct HTTP and SDK checks do not establish that ChatGPT's plugin registration
-or native file handoff has succeeded.
+Direct HTTP and SDK checks remain separate from the later native plugin results
+above; they do not by themselves establish native file handoff.
 
 The dated December 24 results below remain historical evidence. They do not
 substitute for verifying this update or establish native ChatGPT file transfer.
@@ -98,7 +152,7 @@ Native transfer of ChatGPT-generated files has **not yet been established**. Bro
 | Manual download/re-upload | NOT RUN | User-assisted fallback only. |
 | Plain source or base64 transfer | NOT RUN | Different interface; not native binary-file support. |
 
-## Measurements and limitations
+## December 24 SDK measurements and limitations
 
 ### Observed fixture transfers
 
@@ -112,13 +166,13 @@ Native transfer of ChatGPT-generated files has **not yet been established**. Bro
 | payload-5m.bin | 5,242,880 | Match |
 | payload-20m.bin | 20,971,520 | Match |
 
-The STL receipt identifies 12 triangles. The live SDK fetched each public fixture, hashed it locally, and asked the deployed server to independently fetch and hash it. The full hashes and receipts are in [m0-live-sdk.json](evidence/m0-live-sdk.json). All input IDs in this report are explicitly synthetic SDK test IDs, not ChatGPT file IDs.
+The STL receipt identifies 12 triangles. The live SDK fetched each public fixture, hashed it locally, and asked the deployed server to independently fetch and hash it. The full hashes and receipts are in [m0-live-sdk.json](evidence/m0-live-sdk.json). All input IDs in that December 24 SDK evidence are explicitly synthetic test IDs, not ChatGPT file IDs.
 
 ### Build, CI and review
 
 - Local strict typecheck, build, and 59 unique tests passed. Test discovery is limited to source tests, excluding compiled duplicates.
 - [GitHub Actions PR run](https://github.com/nick-cummings/claude-mcp/actions/runs/51658486202) passed the clean install, checks, and build.
-- [Draft PR #1](https://github.com/nick-cummings/claude-mcp/pull/1) contains the implementation and report; native client tests are still a gate.
+- [PR #1](https://github.com/nick-cummings/claude-mcp/pull/1) contains the implementation and report; it was held in draft at the time pending native client tests.
 - Independent review found and fixed Node 24 DNS lookup callback compatibility and duplicate compiled-test discovery before deployment.
 - The initial team deployment alias required Vercel Authentication. Testing uses the assigned public production domain; deployment protection was not disabled.
 
@@ -142,11 +196,23 @@ The STL receipt identifies 12 triangles. The live SDK fetched each public fixtur
 - **Production auth:** ChatGPT requires a supported OAuth flow for authenticated
   integration; custom API-key auth is unsupported. This remains an M1 requirement.
 
-## Next action: connect the native client
+## Next implementation step
+
+Proceed with the planned text collaboration tools, provider integration, and
+session handling in [IMPLEMENTATION.md](IMPLEMENTATION.md). The file transport
+needed for subsequent illustrated CAD review has now been exercised through the
+installed plugin. Keep the observed file-input adaptation and resource-link
+return path when extending the server; no further file-probe deployment change
+is required for the tested path.
+
+## Reproducing the native checks
+
+The plugin is already connected in the tested session. For another session or
+account, use the following setup and repeat the relevant checks:
 
 1. Open [ChatGPT Plugins](https://chatgpt.com/plugins) and select plus → Add custom MCP server.
 2. Name: **Claude MCP File Probe**. Server URL: **https://claude-mcp-plum.vercel.app/mcp**. Authentication: **No authentication** for this persistent public probe (`PROBE_PUBLIC_MODE=true` on the deployment).
-3. Review the four discovered tools, create/install the plugin, and select it in a new chat. Account/workspace policy still applies; the scan has not been observed here.
+3. Review the four discovered tools, create/install the plugin if needed, and enable it in the chat. Account/workspace policy still applies.
 4. Run C00, then C02 from [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md). If generated text works, continue with binary STL and the remaining tests. For C01, download [probe.txt](https://claude-mcp-plum.vercel.app/fixtures/probe.txt) and attach that synthetic control.
 
 **The development endpoint has no expiration.** It is deployed with
@@ -154,9 +220,7 @@ The STL receipt identifies 12 triangles. The live SDK fetched each public fixtur
 configuration and redeploys. Production authentication and Claude integration are
 separate future work.
 
-The browser security policy in this work session rejected navigation to chatgpt.com. The browser attempt stopped; no alternate route was used to circumvent it. Registration therefore requires the user's action.
-
-Suggested first message in the connected chat:
+Suggested verification message in a connected chat:
 
 > Call ping and report public_mode. Then create a new UTF-8 text file in your execution environment containing a unique random test identifier. Do not add a special probe marker. Compute its byte size and SHA-256 and send that exact file to inspect_file using its native file input. Compare the server's receipt with your local measurement. Do not use pasted contents, base64, a guessed file ID/URL, public hosting, or a manual download/re-upload. If native file input is unavailable, stop and report the specific blocker.
 

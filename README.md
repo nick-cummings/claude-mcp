@@ -2,7 +2,7 @@
 
 A lightweight Model Context Protocol (MCP) server that lets ChatGPT collaborate with Claude through the Anthropic API. Use Claude as an independent reviewer, a discussion partner, or a delegated creator without manually copying prompts and responses between applications.
 
-**Status:** M0 file-transfer probe. The Claude collaboration and CAD workflows below are still planned. See the [M0 development and test plan](docs/M0-FILE-TRANSFER.md) and [compatibility report](docs/COMPATIBILITY.md) for the implemented probe and observed results.
+**Status:** M0 file-transfer probe verified through the installed ChatGPT plugin. Ten executed native checks passed on December 28, 2026, including generated files up to 20 MiB and an STL edit-and-return roundtrip. The Claude collaboration and CAD workflows below are still planned. See the [M0 development and test plan](docs/M0-FILE-TRANSFER.md) and [compatibility report](docs/COMPATIBILITY.md) for the implemented probe and observed results.
 
 ## Current implementation: file-transfer probe
 
@@ -24,7 +24,9 @@ For a deployed server, run the direct SDK smoke test with `PROBE_URL` set to its
 PROBE_URL=https://YOUR-DEPLOYMENT/mcp npm run smoke
 ```
 
-**A passing SDK test does not establish native ChatGPT file transfer.** The compatibility report tracks ChatGPT-generated files, manually uploaded files, image display, and returned-file reuse separately. Follow its connection instructions and test prompts to complete the native checks.
+**Native generated-file transfer is verified for this ChatGPT web Work session.** The installed plugin accepted fresh text, binary STL, source/STL/PNG batches, and generated 1/5/20 MiB files with matching byte counts and SHA-256 hashes. A returned PNG was visible, and a returned STL was downloaded from its resource link, edited locally, and sent back through the plugin with a matching hash. This establishes the file-transfer path needed for the next implementation phase. It does not establish automatic import of returned files as reusable ChatGPT attachments; the manual user-uploaded text control was not run. See the [native evidence](docs/evidence/m0-native-2026-12-28.json).
+
+SDK and native tests remain separate in the report. Reuse the test prompts when verifying another ChatGPT surface or a changed file interface.
 
 The default server requires a bearer token and fails closed when it is missing. Setting `PROBE_PUBLIC_MODE=true` enables persistent anonymous M0 file inspection. Ordinary source, STL, image, and other file bytes are accepted without a special marker. Built-in fixtures contain `CLAUDE_MCP_PROBE_V1` for diagnostics; its presence is reported, not required. The former `PROBE_PUBLIC_TEST_UNTIL` setting is removed; there is no timer to renew. This probe makes no Claude calls, including when an Anthropic key exists in the environment; Claude review and CAD generation remain future work.
 

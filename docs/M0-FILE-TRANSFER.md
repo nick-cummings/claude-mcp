@@ -1,6 +1,6 @@
 # M0: File-transfer compatibility probe
 
-**Status:** Test plan; outcomes belong in [COMPATIBILITY.md](COMPATIBILITY.md).
+**Status:** Generated-file objective verified in the installed ChatGPT plugin on December 28, 2026. Ten applicable native checks passed; the manual-uploaded text control was not run. Detailed outcomes belong in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Objective and scope
 
@@ -64,7 +64,20 @@ not an HTTPS address the remote server can download.
 
 Return standard MCP `resource_link`, text, `structuredContent`, and small `image`
 blocks with a matching output schema. Links alone do not establish attachment reuse.
-Documentation does not settle generated-file eligibility on this surface.
+Documentation alone does not settle generated-file eligibility. The installed
+plugin tests on December 28 verified fresh executor-file inputs on the ChatGPT
+web Work surface. ChatGPT exposed each file input as an absolute local path and
+handled the handoff; no caller-created file ID or download URL was needed.
+
+The distinction is between the server schema and the tool interface ChatGPT
+exposed in this session. The server advertises the file object above with
+`openai/fileParams`. ChatGPT exposed `inspect_file.file` as a string containing
+an absolute executor path, and `inspect_files.files` as an array of those paths.
+The assistant supplied existing local files through those arguments; the host
+handled their transfer, and the server measured the downloaded bytes. A local
+path was never passed as `download_url`. Preserve the documented server schema
+for the future Claude bridge, and verify this host adaptation on other surfaces
+before assuming they use the same tool interface.
 
 ## Stages and gates
 
@@ -74,10 +87,12 @@ Documentation does not settle generated-file eligibility on this surface.
   URL restrictions, timeouts, streaming byte limits, error redaction, and auth.
 - [x] **C — Deploy:** deploy the tested revision to Vercel and repeat SDK tests
   against its HTTPS endpoint. Record the commit and deployment identifiers.
-- [ ] **D — Connect ChatGPT:** add the endpoint as a custom MCP server, inspect
-  discovered metadata, install the plugin, and start a fresh chat with it enabled.
-- [ ] **E — Native client tests:** run the applicable C-series tests below. Stop
-  dependent tests when connectivity, authentication, or file eligibility blocks them.
+- [x] **D — Connect ChatGPT:** the user installed the custom plugin, and its
+  discovered tools were invoked successfully in this ChatGPT web Work session.
+- [x] **E — Native client tests:** ten applicable checks passed, including fresh
+  generated files, batches, returned image visibility, and the STL roundtrip.
+  C01 remains NOT RUN because no manually uploaded text control was supplied;
+  automatic returned-file attachment import remains untested.
 - [x] **F — Report:** commit nonsecret evidence and an explicit supported/blocked/
   untested conclusion. Do not mark M0's native file-transfer objective complete
   based only on B or C.

@@ -1,0 +1,303 @@
+{
+  "run_at_utc": "2026-12-28T23:11:25.187Z",
+  "surface": "ChatGPT web Work session",
+  "connection": "User-installed Claude MCP plugin",
+  "endpoint": "https://claude-mcp-plum.vercel.app/mcp",
+  "runtime_source_commit": "a2e4dc007c7e431cf92e5de9b7b1355657003df5",
+  "deployment_id": "dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa",
+  "exposed_file_arguments": {
+    "inspect_file": {
+      "file": "absolute local file path"
+    },
+    "inspect_files": {
+      "files": "array of absolute local file paths"
+    }
+  },
+  "input_transfer": "Fresh executor files passed to the installed plugin's file parameters. ChatGPT handled the file transfer; no manual upload, Library staging, pasted file content, base64 fallback, external hosting, guessed file ID, or guessed download URL was used.",
+  "output_transfer": "PNG arrived as inline MCP image content; STL arrived as a resource link and was downloaded by HTTPS before modification.",
+  "native_checks_passed": 10,
+  "native_checks_failed": 0,
+  "native_checks_not_run": 1,
+  "anthropic_calls": 0,
+  "claude_api_cost_usd": 0,
+  "checks": [
+    {
+      "id": "C00",
+      "status": "PASS",
+      "test": "Installed plugin connection",
+      "invocation_path": "native-installed-plugin",
+      "tool": "ping",
+      "result": {
+        "ok": true,
+        "version": "0.0.1",
+        "public_mode": true,
+        "max_file_bytes": 26214400,
+        "max_batch_bytes": 52428800,
+        "fixtures": [
+          "probe.txt",
+          "cube.scad",
+          "cube.stl",
+          "marker.png",
+          "payload-1m.bin",
+          "payload-5m.bin",
+          "payload-20m.bin"
+        ]
+      },
+      "approval_observation": "No additional approval step surfaced to the assistant; user-facing confirmation UI was not independently observed."
+    },
+    {
+      "id": "C01",
+      "status": "NOT_RUN",
+      "test": "Manually user-uploaded text control",
+      "reason": "No manually uploaded text fixture was supplied. Executor-generated files were tested directly."
+    },
+    {
+      "id": "C02",
+      "status": "PASS",
+      "test": "Fresh executor-generated UTF-8 text",
+      "invocation_path": "native-installed-plugin-file-parameter",
+      "tool": "inspect_file",
+      "expected": {
+        "name": "generated-note.txt",
+        "bytes": 229,
+        "sha256": "a2193b3a223e0a479d94f90f621ef5f5155c57a87d50dd5d156fbb8301f152be"
+      },
+      "received": {
+        "name": "generated-note.txt",
+        "bytes": 229,
+        "sha256": "a2193b3a223e0a479d94f90f621ef5f5155c57a87d50dd5d156fbb8301f152be",
+        "synthetic_marker_present": false,
+        "detected_type": "other"
+      },
+      "bytes_match": true,
+      "sha256_match": true
+    },
+    {
+      "id": "C03",
+      "status": "PASS",
+      "test": "Fresh executor-generated binary STL",
+      "invocation_path": "native-installed-plugin-file-parameter",
+      "tool": "inspect_file",
+      "expected": {
+        "name": "generated-cuboid.stl",
+        "bytes": 684,
+        "sha256": "0c5d23ae29e6fe5c2bb4abce3c817de9f09c7965c11de9536874b8a163d9f83e"
+      },
+      "received": {
+        "name": "generated-cuboid.stl",
+        "bytes": 684,
+        "sha256": "0c5d23ae29e6fe5c2bb4abce3c817de9f09c7965c11de9536874b8a163d9f83e",
+        "synthetic_marker_present": false,
+        "detected_type": "binary-stl",
+        "triangles": 12
+      },
+      "bytes_match": true,
+      "sha256_match": true,
+      "geometry": {
+        "dimensions_mm": [
+          20,
+          30,
+          10
+        ],
+        "triangles": 12
+      }
+    },
+    {
+      "id": "C04",
+      "status": "PASS",
+      "test": "Generated source/STL/PNG batch",
+      "invocation_path": "native-installed-plugin-file-array",
+      "tool": "inspect_files",
+      "files": [
+        {
+          "expected": {
+            "name": "generated-cuboid.scad",
+            "bytes": 127,
+            "sha256": "eca4d651296d15f3ec13406d854cad490d2eb86a6c1d6705d23dfd102f6e3a3f"
+          },
+          "received": {
+            "name": "generated-cuboid.scad",
+            "bytes": 127,
+            "sha256": "eca4d651296d15f3ec13406d854cad490d2eb86a6c1d6705d23dfd102f6e3a3f",
+            "synthetic_marker_present": false,
+            "detected_type": "other"
+          },
+          "bytes_match": true,
+          "sha256_match": true
+        },
+        {
+          "expected": {
+            "name": "generated-cuboid.stl",
+            "bytes": 684,
+            "sha256": "0c5d23ae29e6fe5c2bb4abce3c817de9f09c7965c11de9536874b8a163d9f83e"
+          },
+          "received": {
+            "name": "generated-cuboid.stl",
+            "bytes": 684,
+            "sha256": "0c5d23ae29e6fe5c2bb4abce3c817de9f09c7965c11de9536874b8a163d9f83e",
+            "synthetic_marker_present": false,
+            "detected_type": "binary-stl",
+            "triangles": 12
+          },
+          "bytes_match": true,
+          "sha256_match": true
+        },
+        {
+          "expected": {
+            "name": "generated-cuboid.png",
+            "bytes": 73093,
+            "sha256": "b7414c224f03f740d6a59d706c5b0a9f2393851921b756c34e4bc821ab7bf69c"
+          },
+          "received": {
+            "name": "generated-cuboid.png",
+            "bytes": 73093,
+            "sha256": "b7414c224f03f740d6a59d706c5b0a9f2393851921b756c34e4bc821ab7bf69c",
+            "synthetic_marker_present": false,
+            "detected_type": "png"
+          },
+          "bytes_match": true,
+          "sha256_match": true
+        }
+      ]
+    },
+    {
+      "id": "C05a",
+      "status": "PASS",
+      "test": "Generated binary size test",
+      "invocation_path": "native-installed-plugin-file-array",
+      "tool": "inspect_files",
+      "batch": "1, 5 and 20 MiB transferred together",
+      "expected": {
+        "name": "generated-1m.bin",
+        "bytes": 1048576,
+        "sha256": "d5e98c5cdca7b9f77e04fe5eb2bfdd3e2f32e02f4f823125652947f67d2e8263"
+      },
+      "received": {
+        "name": "generated-1m.bin",
+        "bytes": 1048576,
+        "sha256": "d5e98c5cdca7b9f77e04fe5eb2bfdd3e2f32e02f4f823125652947f67d2e8263",
+        "synthetic_marker_present": false,
+        "detected_type": "other"
+      },
+      "bytes_match": true,
+      "sha256_match": true
+    },
+    {
+      "id": "C05b",
+      "status": "PASS",
+      "test": "Generated binary size test",
+      "invocation_path": "native-installed-plugin-file-array",
+      "tool": "inspect_files",
+      "batch": "1, 5 and 20 MiB transferred together",
+      "expected": {
+        "name": "generated-5m.bin",
+        "bytes": 5242880,
+        "sha256": "5f1537163a6589ff62f30e1f81af619d377ecac2e1fb46123c26e3c1a5b6f1d6"
+      },
+      "received": {
+        "name": "generated-5m.bin",
+        "bytes": 5242880,
+        "sha256": "5f1537163a6589ff62f30e1f81af619d377ecac2e1fb46123c26e3c1a5b6f1d6",
+        "synthetic_marker_present": false,
+        "detected_type": "other"
+      },
+      "bytes_match": true,
+      "sha256_match": true
+    },
+    {
+      "id": "C05c",
+      "status": "PASS",
+      "test": "Generated binary size test",
+      "invocation_path": "native-installed-plugin-file-array",
+      "tool": "inspect_files",
+      "batch": "1, 5 and 20 MiB transferred together",
+      "expected": {
+        "name": "generated-20m.bin",
+        "bytes": 20971520,
+        "sha256": "960c537a4d90805fc4a6f5b2e7d1ed15dbc03c759ab3fd5d314384fc52be4c3d"
+      },
+      "received": {
+        "name": "generated-20m.bin",
+        "bytes": 20971520,
+        "sha256": "960c537a4d90805fc4a6f5b2e7d1ed15dbc03c759ab3fd5d314384fc52be4c3d",
+        "synthetic_marker_present": false,
+        "detected_type": "other"
+      },
+      "bytes_match": true,
+      "sha256_match": true
+    },
+    {
+      "id": "C06",
+      "status": "PASS",
+      "test": "Returned image visible",
+      "invocation_path": "native-installed-plugin-inline-image",
+      "tool": "return_test_file",
+      "result": {
+        "name": "marker.png",
+        "bytes": 372,
+        "sha256": "161c6a172cff078d84cb68e3a462a1610dba846f39bce9dd2397575d72a549bd",
+        "mime_type": "image/png"
+      },
+      "visual_observation": "128 x 128 square: red upper left, green upper right, blue lower left, yellow lower right, separated by a thick black cross."
+    },
+    {
+      "id": "C07",
+      "status": "PASS",
+      "test": "Returned STL retrieved and inspected",
+      "invocation_path": "native-installed-plugin-resource-link-then-executor-https-download",
+      "tool": "return_test_file",
+      "expected": {
+        "bytes": 684,
+        "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b"
+      },
+      "received": {
+        "name": "returned-cube.stl",
+        "bytes": 684,
+        "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+        "triangles": 12,
+        "dimensions_mm": [
+          20,
+          20,
+          20
+        ]
+      },
+      "bytes_match": true,
+      "sha256_match": true,
+      "limitation": "Actual bytes were retrieved from the returned HTTPS resource link; automatic import as a reusable ChatGPT attachment was not tested."
+    },
+    {
+      "id": "C08",
+      "status": "PASS",
+      "test": "Returned STL edited and sent back",
+      "invocation_path": "executor-modification-then-native-installed-plugin-file-parameter",
+      "tool": "inspect_file",
+      "original_dimensions_mm": [
+        20,
+        20,
+        20
+      ],
+      "modified_dimensions_mm": [
+        30,
+        20,
+        20
+      ],
+      "original_sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+      "hash_changed": true,
+      "expected": {
+        "name": "roundtrip-edited-cube.stl",
+        "bytes": 684,
+        "sha256": "55d38c745337c96b818e014dca5ee6c6645ddbd7630ee81ffcc1b8366c1fc886"
+      },
+      "received": {
+        "name": "roundtrip-edited-cube.stl",
+        "bytes": 684,
+        "sha256": "55d38c745337c96b818e014dca5ee6c6645ddbd7630ee81ffcc1b8366c1fc886",
+        "synthetic_marker_present": false,
+        "detected_type": "binary-stl",
+        "triangles": 12
+      },
+      "bytes_match": true,
+      "sha256_match": true
+    }
+  ]
+}

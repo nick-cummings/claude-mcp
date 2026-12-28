@@ -310,11 +310,21 @@ For a new model, use mode create, omit the session ID if starting from scratch, 
 
 M0 is split into the **file-transfer probe** described in [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md), and subsequent production-authentication/provider validation. The probe makes no Claude API calls and holds no user artifacts. Its explicitly enabled anonymous mode (`PROBE_PUBLIC_MODE=true`) is persistent and accepts ordinary files without special markers; it does not implement or satisfy the production OAuth requirements in section 8. An Anthropic key in the environment neither disables the probe nor activates provider calls. A static bearer token is for SDK/local testing, since ChatGPT does not accept custom API keys. Native ChatGPT results must come from an installed plugin, not a direct SDK request. See [COMPATIBILITY.md](COMPATIBILITY.md) for completed checks and remaining gates.
 
-- [ ] Initialize strict TypeScript, lint/typecheck/test scripts, minimal MCP endpoint and configuration.
-- [ ] Test a harmless echo tool from ChatGPT using supported authentication and transport.
-- [ ] Verify target ChatGPT account supports remote custom plugins, paid tool calls, file inputs, images, downloadable files and timeouts. Record observed results; distinguish generated-in-chat files from manually uploaded files.
+The file-transfer objective passed on December 28, 2026: ten executed checks
+through the installed ChatGPT plugin verified fresh text/STL/source/PNG inputs,
+file arrays, generated files up to 20 MiB, a visible returned image, and an edited
+STL sent back with matching bytes. Returned STL retrieval used a resource link
+and executor HTTPS download; automatic attachment import is untested. C01's
+manual user-uploaded text control was not run. These results support proceeding
+to Claude collaboration implementation without assuming provider integration is
+already present.
+
+- [x] Initialize strict TypeScript, typecheck/test/build scripts, minimal MCP endpoint and configuration.
+- [x] Invoke the harmless `ping` tool from the installed ChatGPT plugin using the configured persistent public mode.
+- [x] Verify remote custom-plugin invocation, generated file inputs and batches, returned inline images, resource-link downloads, and an STL edit-and-return roundtrip on the ChatGPT web Work surface; record the exact transfer paths.
+- [ ] Validate authenticated paid tool calls and provider/client timeout behavior when implementing Claude integration. Manual user-uploaded controls and other ChatGPT surfaces remain separately untested.
 - [ ] Validate Opus 5.6 model ID, effort options, provider usage fields and actual pricing with a tiny live API call.
-- [ ] Document any unsupported behavior and fallback paths before building around them.
+- [x] Document tested transfer paths and untested behavior in the compatibility report; continue updating it as the implementation expands.
 
 ### M1 — Text collaboration
 
