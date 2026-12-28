@@ -1,6 +1,6 @@
 # M0 compatibility report
 
-**Status: December 28 local checks PASS; updated production deployment and live verification pending; native tests still require a connected plugin.**
+**Status: December 28 local checks and deployed no-auth SDK checks PASS; native tests still require a connected plugin.**
 See [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md) for definitions and evaluation prompts.
 
 ## December 28 update: persistent development access
@@ -27,9 +27,18 @@ documented in [IMPLEMENTATION.md](IMPLEMENTATION.md#7-cost-and-reliability).
 | Updated-code verification | Result |
 | --- | --- |
 | Local check and build | PASS — 60 unique tests, strict typecheck, and build |
-| Production deployment | PENDING — record the new commit and deployment ID |
-| Live no-auth SDK checks | PENDING — record results after deployment |
+| Production deployment | READY — source `a2e4dc007c7e431cf92e5de9b7b1355657003df5`; deployment `dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa` |
+| Live no-auth SDK checks | PASS — 12/12 checks, including discovery, ping, all seven fixture downloads, STL/source/PNG batch, and negative URL cases; [measured receipts](evidence/m0-live-sdk-2026-12-28.json) |
+| Direct HTTP access check | PASS — root reports `public_mode: true`; MCP initialize returns HTTP 200 with ChatGPT Origin and no Authorization header; [access evidence](evidence/m0-access-2026-12-28.json) |
+| GitHub Actions | PASS — clean install, check, and build on the deployed source; [PR run](https://github.com/nick-cummings/claude-mcp/actions/runs/52404489270) |
 | Native ChatGPT connection and file tests | PENDING — require actual plugin registration and native calls |
+
+The Vercel project now has `PROBE_PUBLIC_MODE=true` for production and preview.
+The old expiration variable was renamed rather than extended; no expiration
+setting remains in the project configuration. The source revision above is the
+deployed runtime; subsequent documentation commits record these measured results.
+Direct HTTP and SDK checks do not establish that ChatGPT's plugin registration
+or native file handoff has succeeded.
 
 The dated December 24 results below remain historical evidence. They do not
 substitute for verifying this update or establish native ChatGPT file transfer.
@@ -140,8 +149,8 @@ The STL receipt identifies 12 triangles. The live SDK fetched each public fixtur
 3. Review the four discovered tools, create/install the plugin, and select it in a new chat. Account/workspace policy still applies; the scan has not been observed here.
 4. Run C00, then C02 from [M0-FILE-TRANSFER.md](M0-FILE-TRANSFER.md). If generated text works, continue with binary STL and the remaining tests. For C01, download [probe.txt](https://claude-mcp-plum.vercel.app/fixtures/probe.txt) and attach that synthetic control.
 
-**The development endpoint has no expiration.** Once this update is deployed with
-`PROBE_PUBLIC_MODE=true`, it stays available until the operator changes that
+**The development endpoint has no expiration.** It is deployed with
+`PROBE_PUBLIC_MODE=true` and stays available until the operator changes that
 configuration and redeploys. Production authentication and Claude integration are
 separate future work.
 

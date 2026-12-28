@@ -1,0 +1,18 @@
+{
+  "run_at_utc": "2026-12-28T23:03:26.125Z",
+  "source_commit": "a2e4dc007c7e431cf92e5de9b7b1355657003df5",
+  "deployment_id": "dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa",
+  "endpoint": "https://claude-mcp-plum.vercel.app/mcp",
+  "invocation_path": "direct-http",
+  "native_chatgpt_file_transfer": "NOT_TESTED",
+  "root_status": 200,
+  "public_mode": true,
+  "expiry_field_present": false,
+  "initialize_status": 200,
+  "request_origin": "https://chatgpt.com",
+  "authorization_header_sent": false,
+  "server_info": {
+    "name": "claude-mcp-file-probe",
+    "version": "0.0.1"
+  }
+}
