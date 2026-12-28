@@ -6,7 +6,8 @@
 
 ### MVP
 
-- Use the Anthropic Messages API directly with an API key (not the Claude CLI or a consumer subscription token).
+- Use the Anthropic Messages API directly with each user's own API key (not the Claude CLI or a consumer subscription token).
+- Require provider-key setup during the OAuth connection flow, securely persist that user's credential, and reuse it for their Claude requests. This requested M1 design is detailed in [Authentication and user keys](AUTH-AND-USER-KEYS.md); it is not implemented in the live M0 probe.
 - Use Opus 5.6 by default, with the model configurable server-side.
 - Support one Claude reply per tool invocation and persistent, topic-specific discussions.
 - Accept text, source files and images; return text, findings and lightweight illustrations.
@@ -31,11 +32,13 @@ Autonomous agent swarms, automatic model rewrites after every review, bidirectio
 
 Use a strict TypeScript Node.js project with the official MCP SDK, Anthropic SDK, schema validation (Zod or the SDK's compatible schema library), and a test runner such as Vitest. Expose one authenticated Streamable HTTP endpoint at `/mcp`. Choose the protocol version through SDK negotiation rather than hardcoding a revision unsupported by the client.
 
-Deploy the lightweight API on Vercel initially. Use a single managed PostgreSQL database for sessions, messages, artifact metadata, request idempotency and spend reservations; use private object storage (e.g. Vercel Blob) for files. Use an isolated containerized CAD worker for native CAD dependencies; do not bundle a large CAD runtime into a Vercel function. The worker is only necessary from milestone 2 onwards. Local development may run a disposable database and worker via Docker.
+Deploy the lightweight API on Vercel initially. Use a single managed PostgreSQL database for users, credential records, sessions, messages, artifact metadata, request idempotency and spend reservations; use private object storage (e.g. Vercel Blob) for files. Provider credentials are encrypted with separately managed key material or represented by managed secret-store references. Use an established identity provider for sign-in and a supported OAuth implementation for the MCP connection. Use an isolated containerized CAD worker for native CAD dependencies; do not bundle a large CAD runtime into a Vercel function. The worker is only necessary from milestone 2 onwards. Local development may run a disposable database and worker via Docker.
 
 ```
 src/
   mcp/              # server, tool definitions, input/output validation
+  auth/             # OAuth integration, sign-in and key setup pages
+  credentials/      # owner-scoped secret storage and provider-key lifecycle
   claude/           # prompts, Messages API, model configuration, usage
   sessions/         # transcript storage and lifecycle
   artifacts/        # file ingress, metadata, access and cleanup
@@ -47,7 +50,9 @@ worker/             # isolated CAD runtime (added when needed)
 docs/
 ```
 
-Keep business logic separate from transport and storage. No framework-specific state, global in-memory conversation history, agent framework, message queue, or custom UI is required for the first milestone.
+Keep business logic separate from transport and storage. M1 needs a small sign-in,
+API-key setup, and account-management UI. A standalone chat UI, agent framework,
+message queue, and global in-memory conversation history are unnecessary.
 
 ## 3. Tool contracts
 
@@ -252,13 +257,18 @@ Handle rate limits, invalid files, expired references, context limits, timeouts,
 
 ## 8. Authentication, retention and deployment
 
-- For the planned paid/private-data integration, require authentication for every MCP request and file operation, including discovery. Use a supported OAuth/OIDC flow for ChatGPT remote integration with one allowed account initially; verify the exact discovery/authorization mechanism in milestone 0. The separate M0 probe supports persistent anonymous file inspection through `PROBE_PUBLIC_MODE=true`, and bearer authentication for SDK/local testing. M0 makes no paid API calls and stores no user artifacts.
+- **Requested M1 design, not live runtime:** implement the per-user connection and credential flow in [Authentication and user keys](AUTH-AND-USER-KEYS.md). ChatGPT supports OAuth 2.1 for this connection and cannot present a custom API key. Use an established identity provider and supported OAuth libraries. OAuth protects the MCP service; the user's separately stored Anthropic key authenticates downstream provider calls.
+- Require authentication for protected MCP operations and user files. Keep the OAuth discovery/bootstrap metadata publicly reachable as the protocol requires; do not block the discovery needed to begin sign-in. The separate M0 probe continues to support persistent anonymous file inspection through `PROBE_PUBLIC_MODE=true`, with bearer authentication for SDK/local testing. M0 makes no paid API calls and stores no user artifacts.
+- During initial authorization, direct the signed-in user to the HTTPS key-setup page and require a validated stored Anthropic Developer API key before completing the Claude connection; do not request an Admin API key. Validate a candidate through Anthropic's Models API without generating model output. This checks current authentication/access, not available credit or future inference success. Returning users reuse their saved credential; do not request the key in chat, OAuth query parameters, or MCP tool arguments.
+- Support workspace-scoped and organization-scoped Developer API keys. If the supplied key requires a workspace, collect and store that context with the owner's credential and include `anthropic-workspace-id` on provider requests. Validate the selected context during setup; do not impose a separate one-workspace-only restriction.
 - Validate token audience, issuer, expiry and scopes; validate Origin when present per the negotiated transport spec. Enforce ownership on sessions, artifacts and jobs, including every download.
-- Keep Anthropic, storage and database secrets server-side in environment configuration; give the worker no provider credentials. Never put secrets or file URLs in prompts, error logs, repository files or public blobs.
+- Derive the credential owner from the verified OAuth identity, never a caller-supplied user ID. Encrypt user keys with separately protected key material or use a managed secret store. Look up the authenticated owner's credential and pass it explicitly to the Anthropic client for each request. Never fall back to a deployment-wide provider key or share a mutable provider client across users.
+- Provide credential replace/delete controls. Validate a replacement before atomically replacing the saved credential. Deletion stops future Claude calls; a later provider rejection returns a key-repair instruction without exposing secrets or misreporting the bridge OAuth token as invalid. Honor and report provider-imposed expiration or revocation, but do not add an arbitrary application key-expiration deadline. Disconnecting ChatGPT and deleting a stored key are separate actions unless a reliable, deliberately implemented lifecycle signal connects them.
+- Keep infrastructure secrets in protected server configuration and give the CAD worker no provider credentials. Never expose provider keys to ChatGPT, browser storage, prompts, tool results, URLs, logs/traces, repository files, or public blobs. Exclude credential-form bodies and provider authorization headers from request/error logging.
 - Use expiring scoped download grants; links are bearer credentials and should not be logged. Disable access on deletion, handle outstanding grants, and clean up stored blobs and provider files as applicable.
 - Do not automatically send full ChatGPT chat history; only explicit tool input and session history go to Anthropic. Inform users that uploaded review material is transmitted to the provider. Respect the provider's retention policy; local deletion cannot promise deletion of provider logs.
 - Keep logs to request IDs, latency, model, usage and error categories by default. Delete transcripts and their artifacts when the user requests deletion. Add automatic retention cleanup only if the user configures a policy, and explain what that policy removes.
-- Proposed env names: `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `ALLOWED_SUBJECT`, `CAD_WORKER_URL`, `CAD_WORKER_TOKEN`, budget and retention settings. Include placeholders only in `.env.example`. Worker service authentication is distinct from end-user authentication.
+- Proposed infrastructure env names: `CLAUDE_MODEL`, `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `AUTH_ISSUER`, `AUTH_AUDIENCE`, `CAD_WORKER_URL`, `CAD_WORKER_TOKEN`, the chosen key-management configuration, and optional budget/retention settings. Users' Anthropic keys belong in owner-scoped secret storage, not per-user deployment environment variables or a shared `ANTHROPIC_API_KEY`. Include placeholders only in `.env.example`. Worker service authentication is distinct from end-user authentication.
 
 ## 9. Example call sequences
 
@@ -329,6 +339,12 @@ already present.
 ### M1 — Text collaboration
 
 - [ ] Implement ask_claude, get_session, delete_session, durable history, authentication, limits and cost accounting.
+- [ ] Implement OAuth connection and the signed-in key-setup page; an initial Claude connection requires a validated stored key, while a returning user can reuse theirs. OAuth discovery remains accessible before sign-in.
+- [ ] User A's requests use A's credential and user B's use B's, including concurrent calls; caller-controlled IDs cannot select another user's key, sessions, or artifacts.
+- [ ] Workspace-scoped keys work directly; organization-scoped keys use the saved, validated workspace header when required. Invalid workspace context produces an actionable setup error.
+- [ ] Keys and owner associations survive a server restart. Missing credentials never fall back to a shared environment key.
+- [ ] Valid replacement switches subsequent requests to the new key; invalid replacement preserves the old one. Deletion stops future Claude calls without silently deleting discussion data.
+- [ ] Logs, traces, errors, and tool results contain no provider credentials. Provider key/model/credit errors are distinguished from MCP OAuth failures.
 - [ ] Two follow-up requests in the same session retain a detail from the first turn after a server restart.
 - [ ] Independent-review prompt yields specific criticism and states uncertainty.
 - [ ] Separate sessions are isolated; duplicate request IDs do not repeat paid calls; an explicitly configured budget is enforced without imposing one when omitted.
@@ -361,7 +377,7 @@ Each milestone should be a small, reviewable PR with passing automated tests. Do
 
 ## 11. Open decisions
 
-- Confirm the supported ChatGPT authentication/remote plugin path for the intended account and app surfaces.
+- Select the established identity provider and encrypted credential/secret-store implementation for the OAuth onboarding design; verify the complete native connection flow on the intended ChatGPT surfaces.
 - Verify the exact artifact handoff and download behavior, especially for models ChatGPT created in its own execution environment.
 - Choose the managed PostgreSQL provider and isolated CAD worker hosting after testing cost and runtime constraints. Vercel is the proposed API host, not a requirement.
 - CadQuery is the initial proposed generation engine; confirm compatibility with the user's existing CAD sources. Read-only support and editable revision support are separate capabilities.
@@ -374,6 +390,7 @@ Each milestone should be a small, reviewable PR with passing automated tests. Do
 - [Claude token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting)
 - [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
 - [OpenAI plugin reference and file parameters](https://developers.openai.com/plugins/reference)
+- [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth)
 - [MCP tool schemas](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 - [MCP Streamable HTTP](https://modelcontextprotocol.org/specification/2026-07-28/basic/transports/streamable-http)
 - [Vercel function limits](https://vercel.com/docs/functions/limitations)

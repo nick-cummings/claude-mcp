@@ -103,7 +103,28 @@ Anthropic API usage is billed separately from ChatGPT and Claude subscriptions. 
 
 Return token usage and estimated charges after each call. Support optional budgets that the user chooses; do not impose arbitrary dollar caps, image-count caps, or automatic session deletion. Generation is opt-in; a request for feedback alone is not permission to generate revised models.
 
-Uploaded content is sent to Anthropic as needed for the task. Keep API keys server-side, authenticate every request, and keep artifacts private.
+Uploaded content is sent to Anthropic as needed for the task. Keep API keys server-side, authenticate protected user operations, and keep artifacts private.
+
+## Planned connection: each user supplies their Claude API key
+
+**Requested M1 design; not implemented in the live file probe.** The Claude
+integration will require each user to connect their own Anthropic Developer API key during
+onboarding. ChatGPT uses OAuth to authenticate to this MCP service; its connection
+flow opens our HTTPS setup page, where a signed-in user supplies the provider key.
+The key is not entered in chat or passed as an MCP tool argument.
+
+The backend validates the key through Anthropic's Models API, stores it encrypted
+or in a managed secret store under that user, and reuses it for their later Claude
+requests. A successful validation establishes current authentication/access, not
+credit balance or guaranteed future inference. Returning users reuse their saved
+credential. Users can replace or delete it; there is no arbitrary key-expiration
+deadline and no fallback to a shared server key. If Anthropic requires workspace
+selection for the supplied key, collect and save that context during setup.
+Provider-imposed key expiration or revocation is reported when encountered.
+
+ChatGPT receives OAuth tokens for this service, not the Anthropic key. See
+[Authentication and user keys](docs/AUTH-AND-USER-KEYS.md) for the connection flow,
+storage design, and acceptance tests.
 
 ## Implementation
 
