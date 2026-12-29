@@ -6,7 +6,7 @@ import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/tok
 import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
 import { revocationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/revoke.js';
 import { InvalidTokenError, InsufficientScopeError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { RelayAuthStore, PENDING_TTL_SECONDS } from './store.js';
+import { RelayAuthStore, PENDING_TTL_SECONDS, type GrantStatus } from './store.js';
 export { RELAY_AUTH_SCHEMA_SQL, MANAGEMENT_TTL_SECONDS, PENDING_TTL_SECONDS } from './store.js';
 
 export const CLAUDE_SCOPE = 'claude:interact';
@@ -79,7 +79,7 @@ export function createAuth(options: CreateAuthOptions) {
 }
 
 export type Auth = ReturnType<typeof createAuth>;
-export type AuthenticatedConnection = { connectionId: string; clientId: string; scopes: string[] };
+export type AuthenticatedConnection = { connectionId: string; clientId: string; scopes: string[]; grantStatus: () => Promise<GrantStatus> };
 
 class McpAccessError extends Error {
   readonly headers: Headers;
@@ -97,7 +97,13 @@ export function createMcpAccessVerifier(auth: Auth) {
       const info = await auth.provider.verifyAccessToken(match[1]);
       if (info.resource?.href !== auth.urls.resource || typeof info.extra?.connectionId !== 'string') throw new InvalidTokenError('The token is not valid for this connection.');
       if (!info.scopes.includes(CLAUDE_SCOPE)) throw new InsufficientScopeError('The required Claude scope was not granted.');
-      return { connectionId: info.extra.connectionId, clientId: info.clientId, scopes: info.scopes };
+      const { connectionId, grantId } = info.extra;
+      const { expiresAt } = info;
+      if (typeof grantId !== 'string' || !expiresAt) throw new InvalidTokenError('Missing grant metadata.');
+      return {
+        connectionId, clientId: info.clientId, scopes: info.scopes,
+        grantStatus: () => auth.store.grantStatus(connectionId, grantId, expiresAt),
+      };
     } catch (error) {
       if (error instanceof InvalidTokenError) throw new McpAccessError(401, auth.urls.resourceMetadata);
       if (error instanceof InsufficientScopeError) throw new McpAccessError(403, auth.urls.resourceMetadata);

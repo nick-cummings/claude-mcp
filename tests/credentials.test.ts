@@ -222,6 +222,53 @@ describe('lazy key validation and connection activity', () => {
     return { repository, cipher, vault, validate, now, advance: (milliseconds: number) => { time += milliseconds; } };
   }
 
+  it('reports the exact freshness boundary without making a provider call or writing state', async () => {
+    const { vault, validate, now, advance, repository } = clockFixture();
+    const saved = await vault.save('A', { apiKey: KEY_A });
+    expect(saved).toMatchObject({ validationIntervalMs: DAY, revalidationDue: false,
+      revalidationDueAt: new Date(now().getTime() + DAY).toISOString() });
+    expect(saved.lastRevalidatedAt).toBeUndefined();
+    const before = await repository.get('A');
+    advance(DAY - 1);
+    expect((await vault.status('A')).revalidationDue).toBe(false);
+    advance(1);
+    expect((await vault.status('A')).revalidationDue).toBe(true);
+    expect(await repository.get('A')).toEqual(before);
+    expect(validate).toHaveBeenCalledTimes(1);
+    await vault.withCredential('A', async () => 'first');
+    const checkTime = now().toISOString();
+    advance(1000);
+    await vault.withCredential('A', async () => 'second');
+    expect(await vault.status('A')).toMatchObject({ revalidationDue: false,
+      lastRevalidatedAt: checkTime, lastUsedAt: now().toISOString(), validatedAt: now().toISOString() });
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports validation on every use for a zero interval and never schedules invalid keys', async () => {
+    const { repository, cipher, validate, now } = clockFixture();
+    const vault = new CredentialVault({ repository, cipher, validate, now, validationIntervalMs: 0 });
+    expect((await vault.save('A', { apiKey: KEY_A })).revalidationDue).toBe(true);
+    await vault.withCredential('A', async () => 'ok');
+    expect((await vault.status('A')).revalidationDue).toBe(true);
+    validate.mockRejectedValueOnce(new ProviderError('CLAUDE_KEY_INVALID'));
+    await expect(vault.withCredential('A', async () => 'no')).rejects.toMatchObject({ code: 'CLAUDE_KEY_INVALID' });
+    const rejected = await vault.status('A');
+    expect(rejected).toMatchObject({ status: 'needs_attention', revalidationDue: false,
+      lastProviderError: { code: 'CLAUDE_KEY_INVALID', at: now().toISOString() } });
+    expect(rejected.revalidationDueAt).toBeUndefined();
+  });
+
+  it('ignores arbitrary error codes and preserves the upstream failure when diagnostics are unavailable', async () => {
+    const { vault, repository } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    const unknown = Object.assign(new Error(KEY_A), { code: KEY_A });
+    await expect(vault.withCredential('A', async () => { throw unknown; })).rejects.toBe(unknown);
+    expect((await vault.status('A')).lastProviderError).toBeUndefined();
+    vi.spyOn(repository, 'recordFailure').mockRejectedValueOnce(new Error('storage unavailable'));
+    const limited = new ProviderError('CLAUDE_RATE_LIMITED');
+    await expect(vault.withCredential('A', async () => { throw limited; })).rejects.toBe(limited);
+  });
+
   it('reuses recent successful usage as validation and makes status reads passive', async () => {
     const { vault, repository, validate, advance, now } = clockFixture();
     await vault.save('A', { apiKey: KEY_A });
@@ -333,7 +380,7 @@ describe('lazy key validation and connection activity', () => {
       validate.mockRejectedValueOnce(new ProviderError(code));
       const operation = vi.fn(async () => 'reply');
       await expect(vault.withCredential('A', operation)).rejects.toMatchObject({ code });
-      expect(await repository.get('A')).toEqual(before);
+      expect(await repository.get('A')).toEqual({ ...before, lastProviderError: { code, at: new Date(before!.validatedAt!.getTime() + DAY) } });
       expect(operation).not.toHaveBeenCalled();
       await expect(vault.withCredential('A', operation)).resolves.toBe('reply');
       expect(validate).toHaveBeenCalledTimes(3);

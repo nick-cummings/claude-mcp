@@ -31,6 +31,46 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
     await admin.end();
   });
 
+  it('upgrades existing M2 rows without replacing their keys or fabricating diagnostic history', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    const old = await repository.get('A');
+    // This disposable schema contains only synthetic credentials.
+    await database.query('ALTER TABLE relay_credentials DROP COLUMN last_revalidated_at, DROP COLUMN last_provider_error, DROP COLUMN last_provider_error_at');
+    await database.query(CREDENTIALS_SCHEMA_SQL);
+    await database.query(CREDENTIALS_SCHEMA_SQL);
+    expect(await repository.get('A')).toEqual(old);
+    expect(await vault.withCredential('A', async k => k.apiKey)).toBe(KEY_A);
+    expect((await vault.status('A')).lastRevalidatedAt).toBeUndefined();
+  });
+
+  it('keeps only the newest classified error, isolates owners, and clears history on replacement', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    await vault.save('B', { apiKey: KEY_B });
+    const { version } = (await repository.get('A'))!;
+    const now = new Date();
+    await repository.recordValidation('A', version, now);
+    await repository.recordFailure('A', version, 'CLAUDE_UNAVAILABLE', now);
+    await repository.recordFailure('A', version, 'CLAUDE_RATE_LIMITED', new Date(now.getTime() - 1));
+    expect(await vault.status('A')).toMatchObject({ status: 'ready', lastRevalidatedAt: now.toISOString(),
+      lastProviderError: { code: 'CLAUDE_UNAVAILABLE', at: now.toISOString() } });
+    expect((await vault.status('B')).lastProviderError).toBeUndefined();
+    await vault.save('A', { apiKey: KEY_B });
+    await repository.recordFailure('A', version, 'CLAUDE_KEY_INVALID', new Date());
+    expect(await repository.recordValidation('A', version, new Date())).toBe(false);
+    expect(await repository.get('A')).toMatchObject({ status: 'ready', lastProviderError: null, lastRevalidatedAt: null });
+  });
+
+  it('never relays an unknown stored diagnostic, even if a database field is malformed', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    await database.query('UPDATE relay_credentials SET last_provider_error = $1, last_provider_error_at = now() WHERE owner_id = $2', [KEY_A, 'A']);
+    const status = await vault.status('A');
+    expect(status.lastProviderError).toBeUndefined();
+    expect(JSON.stringify(status)).not.toContain(KEY_A);
+    await vault.delete('A');
+    const row = (await database.query("SELECT * FROM relay_credentials WHERE owner_id='A'")).rows[0];
+    expect(row).toMatchObject({ last_provider_error: null, last_provider_error_at: null, last_revalidated_at: null });
+  });
+
   it('persists encrypted keys, reloads across new pools, and keeps owner selection parameterized', async () => {
     await vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' });
     await vault.save('B', { apiKey: KEY_B });
@@ -72,7 +112,7 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
     await vault.save('A', { apiKey: KEY_A });
     const prior = (await repository.get('A'))!;
     await vault.save('A', { apiKey: KEY_B });
-    await repository.markNeedsAttention('A', prior.version);
+    await repository.recordFailure('A', prior.version, 'CLAUDE_KEY_INVALID', new Date());
     expect(await vault.hasUsableKey('A')).toBe(true);
     expect(await repository.compareAndSet(prior, prior.version)).toBe(false);
     expect(await vault.withCredential('A', async key => key.apiKey)).toBe(KEY_B);
@@ -134,7 +174,7 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
     expect((await repository.get('A'))!.lastUsedAt).toEqual(time);
     await repository.recordSuccess('A', record.version, new Date(time.getTime() - 500));
     expect((await repository.get('A'))!.lastUsedAt).toEqual(time);
-    await repository.markNeedsAttention('A', record.version);
+    await repository.recordFailure('A', record.version, 'CLAUDE_KEY_INVALID', new Date());
     expect(await repository.recordValidation('A', record.version, new Date(time.getTime() + 1000))).toBe(false);
     expect(await repository.recordSuccess('A', record.version, new Date(time.getTime() + 1000))).toBe(false);
     expect((await repository.get('A'))!.status).toBe('needs_attention');

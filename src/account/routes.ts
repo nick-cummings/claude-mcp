@@ -56,7 +56,7 @@ export function mountAccountRoutes(app: Express, runtime: ClaudeRuntime): void {
           : 'Add Claude MCP in ChatGPT and choose Authenticate to enter your Anthropic API key. There is no account to sign in to. If your previous browser session expired, reconnect and enter your key again.');
         return;
       }
-      managementPage(res, { status: await vault.status(current.connectionId), csrfToken: current.csrfToken });
+      managementPage(res, { expiresAt: current.expiresAt, status: await vault.status(current.connectionId), csrfToken: current.csrfToken });
     } catch { errorPage(res.status(503), 'Settings temporarily unavailable', 'Your connection settings could not be loaded. Please try again.'); }
   });
   // Old bookmarks have a safe destination, but old account/auth APIs are gone.

@@ -4,10 +4,10 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createProbeServer } from './probe.js';
 import { fixtureNames, getFixture } from './fixtures.js';
 import type { Downloader } from './download.js';
-import { authUrls, createMcpAccessVerifier, getProtectedResourceMetadata } from './auth/index.js';
+import { authUrls, createMcpAccessVerifier, getProtectedResourceMetadata, type AuthenticatedConnection } from './auth/index.js';
 import { mountAccountRoutes } from './account/routes.js';
 import { errorPage } from './account/pages.js';
-import { createClaudeServer } from './claude/server.js';
+import { createClaudeServer, RELAY_VERSION } from './claude/server.js';
 import { runtimeFromEnvironment, type ClaudeRuntime } from './runtime.js';
 
 export type AppOptions = {
@@ -36,7 +36,7 @@ export function createApp(options: AppOptions = {}) {
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
   app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase: options.claude ? 'M2' : 'M0', description: 'Claude connection relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M2' : 'M0', claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M2' : 'M0', version: RELAY_VERSION, claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
 
   if (options.claude) {
     const runtime = options.claude;
@@ -53,7 +53,7 @@ export function createApp(options: AppOptions = {}) {
       if (origin && ![urls.origin, 'https://chatgpt.com', 'https://chat.openai.com'].includes(origin)) { res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' }); return; }
       try {
         const identity = await verifyAccess(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers: new Headers(Object.entries(req.headers).flatMap(([name, value]) => value === undefined ? [] : Array.isArray(value) ? value.map(item => [name, item] as [string, string]) : [[name, value] as [string, string]])) }));
-        res.locals.claudeOwnerId = identity.connectionId;
+        res.locals.identity = identity;
         next();
       } catch (error) {
         // Do not serialize arbitrary SDK exceptions or token values. Preserve
@@ -71,7 +71,8 @@ export function createApp(options: AppOptions = {}) {
     // download references in the independent probe, not JSON/base64 here.
     app.use('/claude/mcp', express.json({ limit: 4_500_000 }));
     app.post('/claude/mcp', async (req, res) => {
-      const server = createClaudeServer({ ownerId: res.locals.claudeOwnerId as string, ...runtime });
+      const { connectionId, grantStatus }: AuthenticatedConnection = res.locals.identity;
+      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime });
       const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void server.close(); });
       try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }

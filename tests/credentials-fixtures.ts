@@ -1,3 +1,4 @@
+import type { ProviderErrorCode } from '../src/claude/errors.js';
 import { randomUUID } from 'node:crypto';
 import { CredentialCipher, CredentialVault, type CredentialRecord, type CredentialRepository, type CredentialValidator } from '../src/credentials/index.js';
 
@@ -21,19 +22,23 @@ export class MemoryCredentialRepository implements CredentialRepository {
     const now = new Date();
     this.records.set(ownerId, {
       ownerId, version: randomUUID(), status: 'missing', encrypted: null, displaySuffix: null,
-      workspaceId: null, createdAt: this.records.get(ownerId)?.createdAt ?? now, updatedAt: now, validatedAt: null, lastUsedAt: null,
+      workspaceId: null, createdAt: this.records.get(ownerId)?.createdAt ?? now, updatedAt: now, validatedAt: null, lastUsedAt: null, lastRevalidatedAt: null, lastProviderError: null,
     });
   }
 
-  async markNeedsAttention(ownerId: string, version: string) {
+  async recordFailure(ownerId: string, version: string, code: ProviderErrorCode, at: Date) {
     const record = this.records.get(ownerId);
-    if (record?.version === version && record.status === 'ready') record.status = 'needs_attention';
+    if (record?.version !== version || record.status !== 'ready') return;
+    if (code === 'CLAUDE_KEY_INVALID') record.status = 'needs_attention';
+    else if (record.lastProviderError && record.lastProviderError.at > at) return;
+    record.lastProviderError = { code, at };
   }
 
   async recordValidation(ownerId: string, version: string, at: Date) {
     const record = this.records.get(ownerId);
     if (record?.version !== version || record.status !== 'ready') return false;
     record.validatedAt = new Date(Math.max(record.validatedAt?.getTime() ?? 0, at.getTime()));
+    record.lastRevalidatedAt = new Date(Math.max(record.lastRevalidatedAt?.getTime() ?? 0, at.getTime()));
     return true;
   }
 

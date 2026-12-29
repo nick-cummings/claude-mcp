@@ -5,12 +5,16 @@ Anthropic API. **Connect with an API key; no account, email, or password.** The
 server encrypts that key for one connection and returns separate OAuth tokens
 to ChatGPT. It does not save prompts, responses, projects, or model files.
 
-**M2, December 29, 2026:** the accountless relay is implemented. The local gate passed
-**220 tests with zero failures/skips, plus 13 Chromium flow checks**, strict
-TypeScript, and the build. Hosted CI passed and the existing M1 preview branch is deployed with M2. The [detailed plan](docs/M2-CONNECTION-RELAY.md)
-and [verification report](docs/M2-VERIFICATION.md) separate actual automated,
-preview, and native-client results. Successful synthetic tests are not evidence
-that a live ChatGPT-to-Claude round trip has completed.
+The production relay is available at
+[claude-mcp-plum.vercel.app/claude/mcp](https://claude-mcp-plum.vercel.app/claude/mcp)
+using OAuth. Preview and production have separate origins, databases, and keys.
+Each environment needs its own authorization. Keep an existing preview
+connection in place while testing expiry or refresh.
+
+See the [M2.1 diagnostics and acceptance guide](docs/M2.1-DIAGNOSTICS.md)
+for timing, test isolation, and what each status field establishes.
+The [M2 report](docs/M2-VERIFICATION.md) is a dated record of the earlier
+deployment. The [roadmap](docs/IMPLEMENTATION.md) describes later work.
 
 The production M0 file-transfer probe remains independent at
 [claude-mcp-plum.vercel.app/mcp](https://claude-mcp-plum.vercel.app/mcp).
@@ -62,7 +66,7 @@ inference check.
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `get_connection_status` | No arguments | Masked key status and a connection-settings link; no provider request |
+| `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
 | `list_claude_models` | No arguments | Available model IDs and limits; no generated answer |
 | `ask_claude` | `model`, `messages`; optional `system`, `max_output_tokens` | Visible answer, model, stop reason, token usage |
 
@@ -93,7 +97,7 @@ transport capability, not a Claude CAD tool. See the [roadmap](docs/IMPLEMENTATI
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
-credential status/timestamps, public OAuth client metadata, and hashed
+credential status, timestamps, latest sanitized provider error category, public OAuth client metadata, and hashed
 codes/tokens/browser-session capabilities. Requests and responses are not stored.
 Encryption uses the existing versioned AES-256-GCM key ring, with connection and
 credential revision bound to the authenticated ciphertext.
@@ -179,7 +183,7 @@ Tests use synthetic keys and injected Anthropic HTTP responses. They spend no
 Claude credits. The browser suite exercises actual top-level redirects, key-only
 enrollment, failed replacement, deletion, and OAuth code exchange. Protocol tests
 cover PKCE, replay, client/resource isolation, refresh rotation, and revocation.
-The [verification report](docs/M2-VERIFICATION.md) records actual results and limits.
+The [M2.1 guide](docs/M2.1-DIAGNOSTICS.md) separates simulated clocks and provider responses from real client checks.
 
 ## Documentation
 
