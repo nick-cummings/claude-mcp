@@ -7,7 +7,7 @@ to ChatGPT. It does not save prompts, responses, projects, or model files.
 
 **M2, December 29, 2026:** the accountless relay is implemented. The local gate passed
 **220 tests with zero failures/skips, plus 13 Chromium flow checks**, strict
-TypeScript, and the build. Publication uses the existing M1 preview branch. The [detailed plan](docs/M2-CONNECTION-RELAY.md)
+TypeScript, and the build. Hosted CI passed and the existing M1 preview branch is deployed with M2. The [detailed plan](docs/M2-CONNECTION-RELAY.md)
 and [verification report](docs/M2-VERIFICATION.md) separate actual automated,
 preview, and native-client results. Successful synthetic tests are not evidence
 that a live ChatGPT-to-Claude round trip has completed.

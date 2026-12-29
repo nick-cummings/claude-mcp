@@ -90,16 +90,42 @@ proves request/response wiring, not real model access or available credits.
 
 ## Hosted verification
 
-Publication/CI/preview checks are pending at this report's first commit. They
-must confirm the actual code SHA and distinguish build-time database migration
-from a runtime database request. The configured preview branch is
-`feat/m1-user-keys`; Neon branch is `m1-oauth-test`
-(`br-dry-violet-bljimews`) in project `muddy-butterfly-61862770`.
+Code commit: [`1a3dde1`](https://github.com/nick-cummings/claude-mcp/commit/1a3dde1f3dd14f7d7c4909e028293f220d3f51a6).
+Both hosted [PR CI](https://github.com/nick-cummings/claude-mcp/actions/runs/52615394133)
+and [push CI](https://github.com/nick-cummings/claude-mcp/actions/runs/52615380307)
+completed successfully, including PostgreSQL tests, standard Playwright Chromium
+installation, browser flows, strict TypeScript, and the build.
 
-Production must remain deployment `dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa`, commit
+Preview deployment `dpl_7SSyfcYdN2UBJKZzd6WcSKp7e6Qi` is READY and serves that
+code at the existing stable branch hostname. Its build log confirms the additive
+connection/credential migration completed. Schema-only inspection found all eight
+new `relay_*` tables alongside the legacy tables on Neon `m1-oauth-test`
+(`br-dry-violet-bljimews`), project `muddy-butterfly-61862770`. No application rows
+or secrets were read for this inspection.
+
+| Actual unauthenticated preview request | Result |
+| --- | --- |
+| `/healthz` | 200; phase M2, configured true, configuration error false |
+| `/.well-known/oauth-protected-resource/claude/mcp` | 200; correct preview resource and authorization server |
+| `/.well-known/oauth-authorization-server/api/auth` | 200; code + refresh grants, public-client `none`, PKCE S256 |
+| `/claude/mcp` | 401 with the expected Bearer resource-metadata challenge |
+| `/connection` | 200 HTML with connection instructions and no password form |
+| `/sign-in` | 410 HTML explaining that password sign-in was removed |
+| `/api/auth/oauth2/authorize?client_id=synthetic-readonly-connectivity-check` | 400 `invalid_client` / `Invalid client_id` |
+
+The final lookup is a deliberate **read-only runtime database check**: the
+application queries its OAuth client table and finds no such client. It creates
+no authorization request, registration, connection, or grant. Combined with the
+schema/build evidence, it verifies the deployed app-to-database read path beyond
+static metadata or the Neon connector's independent SQL access. It does not test
+live credential enrollment, token exchange, or provider access.
+
+Production remained READY at the exact previous deployment
+`dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa`, commit
 `a2e4dc007c7e431cf92e5de9b7b1355657003df5`, serving the M0 probe.
-The preview's existing variables are reused. No infrastructure credential or
-protection exception needs to be created for this modification.
+The preview reused its existing five variables. No infrastructure credential or
+protection exception was created or changed. `BETTER_AUTH_URL` remains a supported
+origin alias; the old signing secret is unused.
 
 ## Native test instructions and remaining limits
 

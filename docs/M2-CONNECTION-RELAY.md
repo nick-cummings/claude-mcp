@@ -1,7 +1,8 @@
 # M2: accountless connection relay
 
-Status: implementation complete; local gate passed (220 tests, 13 Chromium
-checks, strict TypeScript, build). Hosted verification is recorded separately in
+Status: implementation complete; local and hosted CI gates passed (220 tests, 13 Chromium
+checks, strict TypeScript, build). The preview is deployed; actual hosted
+verification and remaining native-test limits are recorded in
 [M2-VERIFICATION.md](M2-VERIFICATION.md). This plan supersedes M1's
 password-based enrollment. M1 documents and evidence remain historical records.
 
