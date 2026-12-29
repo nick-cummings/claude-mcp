@@ -7,6 +7,8 @@ the backend stores it encrypted and uses it only for that account's requests.
 **Current status, December 28, 2026:** the OAuth connection flow, account/key
 management, encrypted per-user storage, and text collaboration are implemented.
 **168 automated tests passed, with no skips, plus 9/9 Chromium user-flow checks.**
+[GitHub CI passed](https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229)
+with PostgreSQL and the browser tests as well.
 TypeScript and the build passed. Tests use real PostgreSQL and a simulated
 Anthropic HTTP transport. The hosted account database
 and secrets still need to be connected before the Claude endpoint can be enabled

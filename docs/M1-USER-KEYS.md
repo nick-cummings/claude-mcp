@@ -401,15 +401,19 @@ exercise real PostgreSQL, real OAuth code/token handling, real MCP HTTP calls,
 and real Chromium pages. Anthropic responses are injected fixtures throughout:
 **zero live Anthropic calls and zero Claude credits used**.
 
-Hosted database deployment, CI execution, native ChatGPT OAuth, and real-provider
-inference remain separate pending checks. A local pass does not mark them done.
+GitHub CI also passed on implementation commit `a3b8591`: PostgreSQL 18, the
+complete test suite, standard Playwright Chromium installation, browser tests,
+and the build. [View the successful run](https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229).
+
+Hosted database deployment, native ChatGPT OAuth, and real-provider inference
+remain separate pending checks. A local pass does not mark them done.
 
 The local browser run used a real Chromium binary from `@sparticuz/chromium`,
 launched by Playwright through `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. The standard
 Playwright browser download encountered a CDN HTTP 403 in this execution
 environment, which also lacked a system Chromium. The alternative binary let
 the actual UI checks run; it is not a claim that the ordinary Playwright download
-succeeded here. CI's standard browser-install path requires its own run/result.
+succeeded here. CI's standard browser-install path subsequently passed in the linked run.
 
 ## Native ChatGPT verification after deployment
 

@@ -770,6 +770,21 @@
   },
   "native_chatgpt_oauth": "not_run",
   "real_anthropic_validation_and_inference": "not_run",
-  "github_ci": "pending_after_push",
+  "github_ci": {
+    "status": "passed",
+    "implementation_commit": "a3b8591c139d81ecaa05fc83dc74f2e9e9657426",
+    "run_url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229",
+    "job_url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229/job/162171497805",
+    "postgres": "PostgreSQL 18 service",
+    "steps": [
+      "npm ci",
+      "strict TypeScript",
+      "all database-backed and regression tests",
+      "standard Playwright Chromium installation",
+      "browser onboarding tests",
+      "build"
+    ],
+    "all_steps": "success"
+  },
   "existing_m0": "Live endpoint unchanged; 60 local probe/download regressions passed. Earlier native M0 results remain separate."
 }
