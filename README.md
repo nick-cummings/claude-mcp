@@ -1,141 +1,219 @@
 # Claude MCP
 
-A lightweight Model Context Protocol (MCP) server that lets ChatGPT collaborate with Claude through the Anthropic API. Use Claude as an independent reviewer, a discussion partner, or a delegated creator without manually copying prompts and responses between applications.
+A small Model Context Protocol (MCP) server that lets ChatGPT collaborate with
+Claude through the Anthropic API. Each person connects their own Claude API key;
+the backend stores it encrypted and uses it only for that account's requests.
 
-**Status:** M0 file-transfer probe verified through the installed ChatGPT plugin. Ten executed native checks passed on December 28, 2026, including generated files up to 20 MiB and an STL edit-and-return roundtrip. The Claude collaboration and CAD workflows below are still planned. See the [M0 development and test plan](docs/M0-FILE-TRANSFER.md) and [compatibility report](docs/COMPATIBILITY.md) for the implemented probe and observed results.
+**Current status, December 28, 2026:** the OAuth connection flow, account/key
+management, encrypted per-user storage, and text collaboration are implemented.
+**168 automated tests passed, with no skips, plus 9/9 Chromium user-flow checks.**
+TypeScript and the build passed. Tests use real PostgreSQL and a simulated
+Anthropic HTTP transport. The hosted account database
+and secrets still need to be connected before the Claude endpoint can be enabled
+and tested with ChatGPT and a real API key. This is not
+yet a claim that native OAuth or paid Claude calls have succeeded. See the
+[M1 implementation and test guide](docs/M1-USER-KEYS.md) and
+[recorded test evidence](docs/evidence/m1-tests-2026-12-28.json).
 
-## Current implementation: file-transfer probe
+The earlier **M0 file-transfer probe is live and independently verified**. Ten
+executed checks through the installed ChatGPT plugin passed, including generated
+files up to 20 MiB and an STL edit-and-return roundtrip. Its existing connection
+continues to work. See [measured compatibility](docs/COMPATIBILITY.md).
 
-**Development endpoint:** https://claude-mcp-plum.vercel.app/mcp. Connect with **No authentication** when `PROBE_PUBLIC_MODE=true`. Public probe mode has no expiration; it stays enabled until you change the configuration and redeploy. See [connection instructions and measured results](docs/COMPATIBILITY.md).
+## What works now
 
-The initial server tests file transport before adding Claude, a database, or a CAD engine. It exposes `ping`, `inspect_file`, `inspect_files`, and `return_test_file`. Inspection downloads actual bytes and reports their size and SHA-256; it does not store or echo uploaded contents. Returned artifacts are built-in synthetic fixtures.
+| Capability | Implementation |
+| --- | --- |
+| Required Claude key during connection | OAuth opens our sign-in page and requires a validated saved key before completing a new connection |
+| Persistent key reuse | PostgreSQL stores an encrypted credential associated with the authenticated account |
+| Key management | The account page shows masked status and supports validated replacement and deletion |
+| Separate accounts | OAuth identifies the owner; tool arguments cannot select another user's credential |
+| Workspace selection | Optional Anthropic workspace ID is saved and sent with that user's requests |
+| Text collaboration | `ask_claude` accepts a question or an explicit sequence of earlier user/assistant turns |
+| Provider transparency | Model listing returns available IDs and limits; replies include model, stop reason, and token usage |
+| File transport testing | The separate M0 probe inspects actual uploaded bytes and returns synthetic fixtures |
+
+CAD review with file attachments, illustrations, durable discussion history, and
+CAD generation are later milestones. Text collaboration currently sends only the
+messages explicitly supplied in the tool call; the server does not retain a
+discussion transcript.
+
+## Two endpoints
+
+| Endpoint | Authentication | Purpose |
+| --- | --- | --- |
+| `/mcp` | No authentication while `PROBE_PUBLIC_MODE=true`; optional bearer token for SDK/local testing | Existing file-transfer probe; no Claude calls |
+| `/claude/mcp` | OAuth | Per-user Claude interaction tools; requires account infrastructure to be configured |
+| `/account/claude-key` | Signed-in browser session | Add, replace, or delete the account's Claude key |
+
+The live probe is at
+**https://claude-mcp-plum.vercel.app/mcp**. It has no expiration or trial window.
+Enabling public probe mode does not make `/claude/mcp` public. If the account
+infrastructure is absent or invalid, the Claude endpoint returns
+`CLAUDE_SETUP_REQUIRED`; the existing probe remains available.
+
+After deploying and configuring M1, add a connection using your deployment's
+`/claude/mcp` URL and **OAuth**. The existing `/mcp` connection can remain installed
+for file testing. A Claude API key is entered on the service's HTTPS account page,
+not in chat, a tool argument, an OAuth client-secret field, or the repository.
+
+## Connection experience
+
+1. Start connecting Claude MCP from ChatGPT.
+2. Sign in to a Claude MCP account, or create one with an email and password.
+3. Add an Anthropic **Developer API key** and, when required, its workspace ID.
+4. The backend validates access using Anthropic's Models API and stores the key
+   encrypted. Validation does not generate a billed answer.
+5. Approve the connection. ChatGPT receives this service's OAuth tokens, while
+   the Anthropic key stays on the backend.
+
+Returning users reuse their saved key. Replacement is validated before it takes
+effect; failed validation preserves the previous key. Deletion removes the
+active stored secret and blocks subsequent Claude requests. There is no
+application-imposed key-expiration date. Anthropic's own credential policies
+and revocation still apply.
+
+Email addresses are currently account login identifiers, **not verified email
+identities**. Email verification and password-recovery delivery are not
+configured. See the [account and credential design](docs/AUTH-AND-USER-KEYS.md)
+for the implemented protections and remaining deployment work.
+
+## Implemented Claude tools
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `get_connection_status` | No arguments | Masked saved-key status and an account-settings link; no provider request |
+| `list_claude_models` | No arguments | Available model IDs, names, and provider-reported token limits; no generated answer |
+| `ask_claude` | `model`, `messages`; optional `system` and `max_output_tokens` | Visible Claude text, model, stop reason, and token usage |
+
+For example, after listing the models available to the connected account:
+
+```json
+{
+  "model": "MODEL_ID_FROM_LIST_CLAUDE_MODELS",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Independently review this organizer design description: a stackable card box with recessed hinge hardware and removable dividers. Identify likely tolerance and usability problems, and distinguish assumptions from conclusions."
+    }
+  ],
+  "max_output_tokens": 4000
+}
+```
+
+The example output allowance is a caller choice, not a server cap. Omit it to
+use the selected model's published maximum. The service asks for an explicit
+allowance if Anthropic does not publish one. The requested model is passed
+explicitly; there is no hidden fallback to a different model.
+
+For a follow-up, include the previous question, Claude's visible answer, and the
+new question in `messages`. Only visible answer text is returned; thinking and
+signature blocks are not exposed or saved as conversation turns.
+
+## Run locally
+
+Use Node.js 24 and PostgreSQL for the authenticated functionality.
 
 ```bash
 npm ci
+cp .env.example .env
+```
+
+Populate the local, gitignored `.env` with the database and authentication settings
+listed in the [M1 setup guide](docs/M1-USER-KEYS.md#local-setup). Keep infrastructure
+secrets private. User Claude keys are subsequently entered through the account
+page and stored in the database, not in environment variables.
+
+```bash
+npm run db:migrate
+npm run dev
+```
+
+Both commands load a local `.env` when it exists. Open
+`http://127.0.0.1:3000/account/claude-key`. A localhost endpoint is not
+automatically accessible to ChatGPT.
+
+For the independent file probe alone, configure `PROBE_PUBLIC_MODE=true` or
+`PROBE_BEARER_TOKEN`, plus `PROBE_PUBLIC_ORIGIN`; a database is unnecessary.
+
+## Tests
+
+```bash
 npm run check
 npm run build
 ```
 
-For local development, choose `PROBE_PUBLIC_MODE=true` or set `PROBE_BEARER_TOKEN`, and set `PROBE_PUBLIC_ORIGIN` as described in [.env.example](.env.example), then run `npm run dev`. A local `/mcp` endpoint is not automatically accessible to ChatGPT.
+Set `TEST_DATABASE_URL` to a disposable PostgreSQL database when running the
+authentication and persistence tests. Each database test suite uses an isolated
+schema. Without that variable, database-dependent suites are skipped; such a run
+does not establish OAuth/database correctness. CI supplies PostgreSQL.
 
-For a deployed server, run the direct SDK smoke test with `PROBE_URL` set to its HTTPS `/mcp` URL. `PROBE_BEARER_TOKEN` is unnecessary when `PROBE_PUBLIC_MODE=true`; `PROBE_REPORT_PATH` optionally saves the measured JSON report.
+For the complete local gate, provide `TEST_DATABASE_URL`, install Chromium, and
+run:
+
+```bash
+npx playwright install chromium
+npm run check:all
+```
+
+`check:all` includes the database and browser flows and refuses to run without
+the database variable. The tests use synthetic API keys and an injected Anthropic
+HTTP transport; they do not consume Claude credits. The [M1 acceptance matrix](docs/M1-USER-KEYS.md#acceptance-and-evidence)
+separates component tests, complete HTTP-flow tests, deployed checks, and native
+ChatGPT verification.
+
+The existing live probe can also be tested directly:
 
 ```bash
 PROBE_URL=https://YOUR-DEPLOYMENT/mcp npm run smoke
 ```
 
-**Native generated-file transfer is verified for this ChatGPT web Work session.** The installed plugin accepted fresh text, binary STL, source/STL/PNG batches, and generated 1/5/20 MiB files with matching byte counts and SHA-256 hashes. A returned PNG was visible, and a returned STL was downloaded from its resource link, edited locally, and sent back through the plugin with a matching hash. This establishes the file-transfer path needed for the next implementation phase. It does not establish automatic import of returned files as reusable ChatGPT attachments; the manual user-uploaded text control was not run. See the [native evidence](docs/evidence/m0-native-2026-12-28.json).
+`PROBE_BEARER_TOKEN` is unnecessary in explicitly enabled public mode.
+`PROBE_REPORT_PATH` optionally records the SDK report. SDK success and native
+ChatGPT file transfer remain separate evidence.
 
-SDK and native tests remain separate in the report. Reuse the test prompts when verifying another ChatGPT surface or a changed file interface.
+## Intended 3D workflow
 
-The default server requires a bearer token and fails closed when it is missing. Setting `PROBE_PUBLIC_MODE=true` enables persistent anonymous M0 file inspection. Ordinary source, STL, image, and other file bytes are accepted without a special marker. Built-in fixtures contain `CLAUDE_MCP_PROBE_V1` for diagnostics; its presence is reported, not required. The former `PROBE_PUBLIC_TEST_UNTIL` setting is removed; there is no timer to renew. This probe makes no Claude calls, including when an Anthropic key exists in the environment; Claude review and CAD generation remain future work.
+The next stages build on the verified file path and the new credential layer:
 
-Development deployments must not acquire automatic expiration dates or discretionary workflow limits unless the user requests them. Document actual provider and platform constraints explicitly. Proposed production defaults below are design options, not approved restrictions to silently enforce.
+1. ChatGPT sends requirements, CAD source, model files, and rendered views for
+   an independent review of dimensions, tolerances, hinges, stackability, and
+   printability.
+2. Claude returns prioritized written feedback and useful illustrations.
+3. ChatGPT discusses the findings or submits a revision.
+4. **Only on explicit request**, a CAD worker builds a new or revised model and
+   returns editable source and requested STL/STEP artifacts.
 
-Large synthetic download fixtures are generated into `public/fixtures` at build time and served by Vercel's static CDN. They are not uploaded user models, and generated payload files are not committed to Git.
+Feedback alone will not trigger CAD generation. The worker and artifact tools
+are not implemented in this phase; see the [implementation roadmap](docs/IMPLEMENTATION.md).
 
-## Goals
+## Costs and boundaries
 
-- Start a focused discussion with Claude and continue it across multiple ChatGPT tool calls.
-- Request an independent critique of an idea, code, document, image, or CAD model.
-- Exchange source files, images, and generated artifacts, not just text descriptions.
-- Return actionable written feedback and useful illustrations without automatically regenerating an artifact.
-- Explicitly request an alternative design, revised model, or entirely new model when needed.
-- Make Claude's API usage and estimated costs visible, with optional user-chosen budgets.
+Claude generation is billed through the saved Anthropic key. The current tool
+returns actual token usage, not a calculated dollar charge. Model pricing and
+account billing remain Anthropic's responsibility. Metadata validation is not a
+credit-balance check or a guarantee that a later generation request will succeed.
 
-ChatGPT remains the primary conversational interface and decides whether to accept, challenge, or act on Claude's recommendations. Claude does not need to agree with ChatGPT.
+There are no added trial windows, mandatory dollar budgets, automatic key
+deletion deadlines, or application output-token caps. Documented provider and
+hosting constraints still apply, including Vercel's 4.5 MB request-body ceiling
+and the current deployment's 300-second function duration. The older file probe
+uses remote download references rather than putting uploaded file bytes in its
+JSON requests.
 
-## Example workflows
+## Documentation
 
-### Independent CAD review
-
-1. ChatGPT designs a printable game organizer and sends the requirements, CAD source, model files, and available rendered views to Claude.
-2. Claude reviews dimensions, tolerances, hinges, clearances, stackability, aesthetics, and printability. It returns prioritized findings, suggested changes, and annotated illustrations when useful.
-3. ChatGPT asks follow-up questions or submits a revised design in the same discussion.
-4. Only if explicitly requested, Claude generates a revised CAD source and the server builds and validates the requested STL or STEP files.
-
-The original files remain unchanged. Feedback-only review never invokes the model-generation pipeline.
-
-### Generate a model
-
-Ask ChatGPT: “Have Claude design a support-free, stackable card organizer for sleeved cards. Provide editable parametric source, STEP and STL files.”
-
-Claude proposes a design and writes source for a supported CAD engine. The execution layer builds the model, checks geometry, renders previews, and returns downloadable artifacts. ChatGPT can then inspect the result and request corrections in the same session.
-
-### General-purpose collaboration
-
-Ask ChatGPT to independently review a system design, critique a document, brainstorm alternatives, or challenge a conclusion. Claude retains the context of the discussion; ChatGPT can request further detail or present counterarguments without starting over.
-
-## Proposed MCP interface
-
-| Tool | Purpose |
-| --- | --- |
-| `ask_claude` | Start or continue a discussion; optionally attach files and request a review. Returns text and, when useful, illustrations. No CAD generation. |
-| `generate_artifact` | Explicitly request a new or revised CAD artifact, using an existing discussion or a fresh prompt. |
-| `get_session` | Inspect discussion history, associated artifacts, and cumulative usage. |
-| `get_artifact` | Retrieve metadata or a fresh authorized download link for a stored artifact. |
-| `delete_session` | Delete stored discussion data and associated artifacts. |
-
-Tools may evolve during the compatibility spike. An asynchronous job status tool is only needed if generation cannot reliably complete within the client timeout.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    U[User in ChatGPT] <--> G[ChatGPT]
-    G <-->|MCP over HTTPS| M[Claude MCP]
-    M <-->|Messages API| C[Claude Opus]
-    M <--> S[(Session and private artifact storage)]
-    M -->|Explicit generation only| W[Isolated CAD worker]
-    W --> S
-```
-
-- Strict TypeScript, Node.js, official MCP and Anthropic SDKs.
-- Remote Streamable HTTP MCP endpoint, initially targeting Vercel for the lightweight API.
-- Default Claude model: `claude-opus-5-6`; configurable server-side.
-- Durable conversation state and private object storage; no reliance on a long-running server process.
-- A small, isolated CAD worker for rendering and export; a single engine first (proposed: CadQuery).
-- No separate OpenAI API account required for ChatGPT to orchestrate a supported MCP integration.
-
-## Costs and permissions
-
-Anthropic API usage is billed separately from ChatGPT and Claude subscriptions. At standard global Opus 5.6 pricing, a review with 25k input and 10k output tokens costs about $0.30 before hosting, CAD compute, and caching adjustments. Real usage varies.
-
-Return token usage and estimated charges after each call. Support optional budgets that the user chooses; do not impose arbitrary dollar caps, image-count caps, or automatic session deletion. Generation is opt-in; a request for feedback alone is not permission to generate revised models.
-
-Uploaded content is sent to Anthropic as needed for the task. Keep API keys server-side, authenticate protected user operations, and keep artifacts private.
-
-## Planned connection: each user supplies their Claude API key
-
-**Requested M1 design; not implemented in the live file probe.** The Claude
-integration will require each user to connect their own Anthropic Developer API key during
-onboarding. ChatGPT uses OAuth to authenticate to this MCP service; its connection
-flow opens our HTTPS setup page, where a signed-in user supplies the provider key.
-The key is not entered in chat or passed as an MCP tool argument.
-
-The backend validates the key through Anthropic's Models API, stores it encrypted
-or in a managed secret store under that user, and reuses it for their later Claude
-requests. A successful validation establishes current authentication/access, not
-credit balance or guaranteed future inference. Returning users reuse their saved
-credential. Users can replace or delete it; there is no arbitrary key-expiration
-deadline and no fallback to a shared server key. If Anthropic requires workspace
-selection for the supplied key, collect and save that context during setup.
-Provider-imposed key expiration or revocation is reported when encountered.
-
-ChatGPT receives OAuth tokens for this service, not the Anthropic key. See
-[Authentication and user keys](docs/AUTH-AND-USER-KEYS.md) for the connection flow,
-storage design, and acceptance tests.
-
-## Implementation
-
-See [Implementation plan](docs/IMPLEMENTATION.md) for the technical contracts, file exchange, execution boundaries, budget handling, test plan, and milestones.
-
-M0 first verifies transport using the small file-transfer probe. M1 adds text-only multi-turn discussion; multimodal review and actual CAD generation follow in small increments. ChatGPT account/surface support and file round-tripping must be verified before promising seamless integration.
+- [M1 implementation, setup, and test guide](docs/M1-USER-KEYS.md)
+- [Authentication and per-user credentials](docs/AUTH-AND-USER-KEYS.md)
+- [Implementation roadmap and future CAD contracts](docs/IMPLEMENTATION.md)
+- [M0 file-transfer development plan](docs/M0-FILE-TRANSFER.md)
+- [M0 measured compatibility report](docs/COMPATIBILITY.md)
 
 ## References
 
-- [Claude Messages API](https://platform.claude.com/docs/en/build-with-claude/working-with-messages)
-- [Claude Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview)
+- [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth)
+- [Better Auth OAuth Provider](https://better-auth.com/docs/plugins/oauth-provider)
+- [Anthropic Developer API keys](https://platform.claude.com/docs/en/manage-claude/api-keys)
+- [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create)
 - [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-- [OpenAI plugin reference](https://developers.openai.com/plugins/reference)
-- [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+- [Vercel function limits](https://vercel.com/docs/functions/limitations)

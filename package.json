@@ -1,29 +1,39 @@
 {
   "name": "claude-mcp",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "M0 file transport probe for ChatGPT and Claude collaboration",
+  "description": "ChatGPT and Claude collaboration with per-user OAuth and encrypted API keys",
   "engines": {
     "node": "24.x"
   },
   "scripts": {
-    "dev": "node --import tsx src/dev.ts",
-    "build": "tsc && node dist/scripts/build-fixtures.js",
+    "dev": "node --env-file-if-exists=.env --import tsx src/dev.ts",
+    "build": "tsc && node dist/scripts/build-fixtures.js && node dist/scripts/migrate.js --if-configured",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
-    "smoke": "node --import tsx scripts/smoke.ts"
+    "smoke": "node --import tsx scripts/smoke.ts",
+    "db:migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
+    "test:db": "node --import tsx scripts/require-test-database.ts && vitest run",
+    "test:browser": "node --import tsx scripts/test-browser.ts",
+    "check:all": "npm run typecheck && npm run test:db && npm run test:browser"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
+    "@better-auth/oauth-provider": "1.7.32",
     "@modelcontextprotocol/sdk": "1.32.3",
+    "better-auth": "1.7.32",
     "express": "5.3.0",
     "ipaddr.js": "2.5.0",
+    "pg": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/express": "5.0.6",
     "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "playwright": "1.66.1",
     "tsx": "4.23.16",
     "typescript": "7.1.2",
     "vitest": "5.1.2"

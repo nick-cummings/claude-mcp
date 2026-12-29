@@ -6,3 +6,4 @@ public/fixtures/
 .vercel/
 coverage/
 *.tsbuildinfo
+.test-artifacts/
