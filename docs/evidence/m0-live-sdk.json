@@ -1,0 +1,211 @@
+{
+  "run_at_utc": "2026-12-24T20:08:48.680Z",
+  "endpoint": "https://claude-mcp-plum.vercel.app/mcp",
+  "invocation_path": "direct-sdk",
+  "native_chatgpt_file_transfer": "NOT_TESTED",
+  "source_commit": "2d1d78e256b2e36bb3a40a55238086f70346a496",
+  "passed": 12,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "MCP initialize and discover file metadata",
+      "outcome": "PASS",
+      "detail": {
+        "tool_names": [
+          "ping",
+          "inspect_file",
+          "inspect_files",
+          "return_test_file"
+        ]
+      }
+    },
+    {
+      "name": "ping",
+      "outcome": "PASS",
+      "detail": {
+        "ok": true,
+        "version": "0.0.1",
+        "synthetic_only": true,
+        "public_test_until": "2026-12-28T00:00:00.000Z",
+        "max_file_bytes": 26214400,
+        "max_batch_bytes": 52428800,
+        "fixtures": [
+          "probe.txt",
+          "cube.scad",
+          "cube.stl",
+          "marker.png",
+          "payload-1m.bin",
+          "payload-5m.bin",
+          "payload-20m.bin"
+        ]
+      }
+    },
+    {
+      "name": "return and inspect probe.txt",
+      "outcome": "PASS",
+      "detail": {
+        "name": "probe.txt",
+        "bytes": 131,
+        "sha256": "b4482cdd9aec42af303530f06f0997a5c681550ac5d717a33b1f820bca82bfd9",
+        "receipt": {
+          "file_id": "sdk-fixture-probe.txt",
+          "file_name": "probe.txt",
+          "bytes": 131,
+          "sha256": "b4482cdd9aec42af303530f06f0997a5c681550ac5d717a33b1f820bca82bfd9",
+          "synthetic_marker_present": true,
+          "detected_type": "other"
+        }
+      }
+    },
+    {
+      "name": "return and inspect cube.scad",
+      "outcome": "PASS",
+      "detail": {
+        "name": "cube.scad",
+        "bytes": 54,
+        "sha256": "1ea01569ba40031e675cefc81ddcc494d0ac63129389ae21e5dd9f2a756cdac7",
+        "receipt": {
+          "file_id": "sdk-fixture-cube.scad",
+          "file_name": "cube.scad",
+          "bytes": 54,
+          "sha256": "1ea01569ba40031e675cefc81ddcc494d0ac63129389ae21e5dd9f2a756cdac7",
+          "synthetic_marker_present": true,
+          "detected_type": "other"
+        }
+      }
+    },
+    {
+      "name": "return and inspect cube.stl",
+      "outcome": "PASS",
+      "detail": {
+        "name": "cube.stl",
+        "bytes": 684,
+        "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+        "receipt": {
+          "file_id": "sdk-fixture-cube.stl",
+          "file_name": "cube.stl",
+          "bytes": 684,
+          "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+          "synthetic_marker_present": true,
+          "detected_type": "binary-stl",
+          "triangles": 12
+        }
+      }
+    },
+    {
+      "name": "return and inspect marker.png",
+      "outcome": "PASS",
+      "detail": {
+        "name": "marker.png",
+        "bytes": 372,
+        "sha256": "161c6a172cff078d84cb68e3a462a1610dba846f39bce9dd2397575d72a549bd",
+        "receipt": {
+          "file_id": "sdk-fixture-marker.png",
+          "file_name": "marker.png",
+          "bytes": 372,
+          "sha256": "161c6a172cff078d84cb68e3a462a1610dba846f39bce9dd2397575d72a549bd",
+          "synthetic_marker_present": true,
+          "detected_type": "png"
+        }
+      }
+    },
+    {
+      "name": "return and inspect payload-1m.bin",
+      "outcome": "PASS",
+      "detail": {
+        "name": "payload-1m.bin",
+        "bytes": 1048576,
+        "sha256": "5599896efa0eccfb63da160b6211184b997826e691d573ea231c42bd8efbb56a",
+        "receipt": {
+          "file_id": "sdk-fixture-payload-1m.bin",
+          "file_name": "payload-1m.bin",
+          "bytes": 1048576,
+          "sha256": "5599896efa0eccfb63da160b6211184b997826e691d573ea231c42bd8efbb56a",
+          "synthetic_marker_present": true,
+          "detected_type": "other"
+        }
+      }
+    },
+    {
+      "name": "return and inspect payload-5m.bin",
+      "outcome": "PASS",
+      "detail": {
+        "name": "payload-5m.bin",
+        "bytes": 5242880,
+        "sha256": "a8952262f5932ba4387454922fcc080b5fb1aa50074efb1e733536c9ba529be7",
+        "receipt": {
+          "file_id": "sdk-fixture-payload-5m.bin",
+          "file_name": "payload-5m.bin",
+          "bytes": 5242880,
+          "sha256": "a8952262f5932ba4387454922fcc080b5fb1aa50074efb1e733536c9ba529be7",
+          "synthetic_marker_present": true,
+          "detected_type": "other"
+        }
+      }
+    },
+    {
+      "name": "return and inspect payload-20m.bin",
+      "outcome": "PASS",
+      "detail": {
+        "name": "payload-20m.bin",
+        "bytes": 20971520,
+        "sha256": "814d91f96dd568832c4fecd2596b3459abb6550718bdf7a0700ea261bd9f59e5",
+        "receipt": {
+          "file_id": "sdk-fixture-payload-20m.bin",
+          "file_name": "payload-20m.bin",
+          "bytes": 20971520,
+          "sha256": "814d91f96dd568832c4fecd2596b3459abb6550718bdf7a0700ea261bd9f59e5",
+          "synthetic_marker_present": true,
+          "detected_type": "other"
+        }
+      }
+    },
+    {
+      "name": "source STL PNG batch",
+      "outcome": "PASS",
+      "detail": {
+        "receipts": [
+          {
+            "file_id": "sdk-batch-cube.scad",
+            "file_name": "cube.scad",
+            "bytes": 54,
+            "sha256": "1ea01569ba40031e675cefc81ddcc494d0ac63129389ae21e5dd9f2a756cdac7",
+            "synthetic_marker_present": true,
+            "detected_type": "other"
+          },
+          {
+            "file_id": "sdk-batch-cube.stl",
+            "file_name": "cube.stl",
+            "bytes": 684,
+            "sha256": "95eb0175b65ebb8de1be3d0d0e6c28f4c27d00ebe354b8bc5783e7ce6fc45f3b",
+            "synthetic_marker_present": true,
+            "detected_type": "binary-stl",
+            "triangles": 12
+          },
+          {
+            "file_id": "sdk-batch-marker.png",
+            "file_name": "marker.png",
+            "bytes": 372,
+            "sha256": "161c6a172cff078d84cb68e3a462a1610dba846f39bce9dd2397575d72a549bd",
+            "synthetic_marker_present": true,
+            "detected_type": "png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unapproved destination rejected",
+      "outcome": "PASS",
+      "detail": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "sandbox URI rejected",
+      "outcome": "PASS",
+      "detail": {
+        "rejected": true
+      }
+    }
+  ]
+}

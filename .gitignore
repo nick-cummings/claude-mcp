@@ -1,0 +1,8 @@
+node_modules/
+dist/
+public/fixtures/
+.env*
+!.env.example
+.vercel/
+coverage/
+*.tsbuildinfo
