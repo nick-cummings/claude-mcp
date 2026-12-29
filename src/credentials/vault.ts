@@ -1,3 +1,4 @@
+import { ProviderError, isProviderCode } from '../claude/errors.js';
 import { randomUUID } from 'node:crypto';
 import { CredentialCipher } from './cipher.js';
 import { CredentialError } from './errors.js';
@@ -13,10 +14,22 @@ export function normalizeCredential(candidate: CredentialCandidate): CredentialC
   return { apiKey, ...(workspaceId ? { workspaceId } : {}) };
 }
 
-function publicStatus(record: CredentialRecord | null): CredentialStatus {
+function validationDue(record: CredentialRecord, now: number, intervalMs: number): boolean {
+  return intervalMs === 0 || !record.validatedAt || now - record.validatedAt.getTime() >= intervalMs;
+}
+
+function publicStatus(record: CredentialRecord | null, now: number, intervalMs: number): CredentialStatus {
   if (!record || record.status === 'missing') return { configured: false, status: 'missing' };
+  const dueAt = record.validatedAt ? new Date(record.validatedAt.getTime() + intervalMs) : null;
   return {
     configured: true,
+    validationIntervalMs: intervalMs,
+    revalidationDue: record.status === 'ready' && validationDue(record, now, intervalMs),
+    ...(record.status === 'ready' && dueAt && Number.isFinite(dueAt.getTime()) ? { revalidationDueAt: dueAt.toISOString() } : {}),
+    ...(record.lastRevalidatedAt ? { lastRevalidatedAt: record.lastRevalidatedAt.toISOString() } : {}),
+    ...(record.lastProviderError ? { lastProviderError: {
+      code: record.lastProviderError.code, at: record.lastProviderError.at.toISOString(),
+    } } : {}),
     status: record.status,
     ...(record.displaySuffix ? { displaySuffix: record.displaySuffix } : {}),
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
@@ -54,7 +67,9 @@ export class CredentialVault {
     this.#now = options.now ?? (() => new Date());
   }
 
-  async status(ownerId: string): Promise<CredentialStatus> { return publicStatus(await this.#repository.get(ownerId)); }
+  async status(ownerId: string): Promise<CredentialStatus> {
+    return publicStatus(await this.#repository.get(ownerId), this.#now().getTime(), this.#validationIntervalMs);
+  }
 
   async hasUsableKey(ownerId: string): Promise<boolean> { return (await this.status(ownerId)).status === 'ready'; }
 
@@ -70,15 +85,16 @@ export class CredentialVault {
       displaySuffix: candidate.apiKey.length > 4 ? candidate.apiKey.slice(-4) : '',
       workspaceId: candidate.workspaceId ?? null,
       createdAt: previous?.createdAt ?? now, updatedAt: now, validatedAt: now, lastUsedAt: null,
+      lastRevalidatedAt: null, lastProviderError: null,
     };
     if (!await this.#repository.compareAndSet(record, previous?.version ?? null)) throw new CredentialError('CREDENTIAL_CHANGED');
-    return publicStatus(record);
+    return publicStatus(record, now.getTime(), this.#validationIntervalMs);
   }
 
   async delete(ownerId: string): Promise<void> { await this.#repository.remove(ownerId); }
 
   async #revalidate(record: CredentialRecord, credential: CredentialCandidate): Promise<void> {
-    if (this.#validationIntervalMs > 0 && record.validatedAt && this.#now().getTime() - record.validatedAt.getTime() < this.#validationIntervalMs) return;
+    if (!validationDue(record, this.#now().getTime(), this.#validationIntervalMs)) return;
     const flightId = JSON.stringify([record.ownerId, record.version]);
     let pending = this.#validations.get(flightId);
     if (!pending) {
@@ -114,8 +130,10 @@ export class CredentialVault {
     } catch (error) {
       // A provider-authentication error is distinct from our OAuth token errors.
       // Match only our provider wrapper's explicit marker, never error text.
-      if (error instanceof Error && 'invalidCredential' in error && error.invalidCredential === true) {
-        await this.#repository.markNeedsAttention(ownerId, record.version);
+      if (error instanceof ProviderError && isProviderCode(error.code)) {
+        const write = this.#repository.recordFailure(ownerId, record.version, error.code, this.#now());
+        if (error.invalidCredential) await write;
+        else await write.catch(() => {}); // Diagnostics must not mask a transient provider error.
       }
       throw error;
     }
