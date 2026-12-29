@@ -1,0 +1,230 @@
+{
+  "date": "2026-12-29",
+  "milestone": "M2 connection relay",
+  "environment": {
+    "node": "24.24.0",
+    "postgres": "18.7 (disposable local)",
+    "chromium": "158.0.8127.0",
+    "provider": "injected synthetic Anthropic HTTP transport"
+  },
+  "typecheck": "passed",
+  "build": "passed; local build has no live database settings",
+  "vitest": {
+    "files": 8,
+    "total": 220,
+    "passed": 220,
+    "failed": 0,
+    "skipped": 0,
+    "files_summary": [
+      {
+        "file": "account-mcp.test.ts",
+        "status": "passed",
+        "tests": 23
+      },
+      {
+        "file": "auth.test.ts",
+        "status": "passed",
+        "tests": 41
+      },
+      {
+        "file": "credentials-postgres.test.ts",
+        "status": "passed",
+        "tests": 12
+      },
+      {
+        "file": "credentials.test.ts",
+        "status": "passed",
+        "tests": 41
+      },
+      {
+        "file": "download.test.ts",
+        "status": "passed",
+        "tests": 45
+      },
+      {
+        "file": "probe.test.ts",
+        "status": "passed",
+        "tests": 15
+      },
+      {
+        "file": "provider.test.ts",
+        "status": "passed",
+        "tests": 28
+      },
+      {
+        "file": "runtime.test.ts",
+        "status": "passed",
+        "tests": 15
+      }
+    ]
+  },
+  "browser": {
+    "browser": "158.0.8127.0",
+    "passed": 13,
+    "checks": [
+      "Top-level authorize navigation reaches HTML key setup with submission disabled and no account fields",
+      "Top-level navigation requesting JSON still redirects to a real HTML setup page",
+      "Cancel returns an OAuth access_denied response without a provider call or persisted connection",
+      "Rejected synthetic key is cleared, remains blocked, and leaves no persisted connection",
+      "A valid synthetic key finishes consent and returns a PKCE authorization code without password setup",
+      "Browser-issued OAuth tokens initialize MCP and authorize status and synthetic model metadata",
+      "Connection settings show only masked key status and fit a mobile viewport",
+      "Failed replacement preserves the saved key and clears the rejected input",
+      "Successful key replacement persists across browser reload",
+      "Separate browser connections retain independent keys and MCP identities",
+      "Deleting one connection revokes its access and refresh tokens while the other remains usable",
+      "Reconnect starts a fresh key-only enrollment and never recovers a deleted connection",
+      "No page JavaScript errors, key-bearing URLs, external browser requests, or live provider calls"
+    ],
+    "provider": "injected synthetic Models API",
+    "liveAnthropicCalls": 0,
+    "schema": "isolated PostgreSQL test schema"
+  },
+  "liveAnthropicCalls": 0,
+  "nativeChatgptOAuth": "not tested",
+  "liveClaudeRoundTrip": "not tested",
+  "hostedVerification": {
+    "previewDeploymentId": "dpl_7SSyfcYdN2UBJKZzd6WcSKp7e6Qi",
+    "previewState": "READY",
+    "gitBranch": "feat/m1-user-keys",
+    "previewOrigin": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app",
+    "buildMigration": "Connection authorization and credential schema migrations completed (legacy account tables unchanged).",
+    "databaseProject": "muddy-butterfly-61862770",
+    "databaseBranch": "br-dry-violet-bljimews",
+    "databaseBranchName": "m1-oauth-test",
+    "newRelayTables": [
+      "relay_connections",
+      "relay_credentials",
+      "relay_management_sessions",
+      "relay_oauth_clients",
+      "relay_oauth_codes",
+      "relay_oauth_grants",
+      "relay_oauth_pending",
+      "relay_oauth_tokens"
+    ],
+    "ci": [
+      {
+        "id": 52615394133,
+        "event": "pull_request",
+        "conclusion": "success",
+        "url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52615394133"
+      },
+      {
+        "id": 52615380307,
+        "event": "push",
+        "conclusion": "success",
+        "url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52615380307"
+      }
+    ],
+    "http": [
+      {
+        "path": "/healthz",
+        "status": 200,
+        "content_type": "application/json; charset=utf-8",
+        "www_authenticate": null,
+        "body": {
+          "status": "ok",
+          "phase": "M2",
+          "claude_configured": true,
+          "claude_configuration_error": false
+        }
+      },
+      {
+        "path": "/.well-known/oauth-protected-resource/claude/mcp",
+        "status": 200,
+        "content_type": "application/json; charset=utf-8",
+        "www_authenticate": null,
+        "body": {
+          "resource": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/claude/mcp",
+          "authorization_servers": [
+            "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth"
+          ],
+          "scopes_supported": [
+            "claude:interact"
+          ],
+          "bearer_methods_supported": [
+            "header"
+          ]
+        }
+      },
+      {
+        "path": "/.well-known/oauth-authorization-server/api/auth",
+        "status": 200,
+        "content_type": "application/json; charset=utf-8",
+        "www_authenticate": null,
+        "body": {
+          "issuer": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth",
+          "authorization_endpoint": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth/oauth2/authorize",
+          "token_endpoint": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth/oauth2/token",
+          "registration_endpoint": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth/oauth2/register",
+          "revocation_endpoint": "https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/api/auth/oauth2/revoke",
+          "response_types_supported": [
+            "code"
+          ],
+          "grant_types_supported": [
+            "authorization_code",
+            "refresh_token"
+          ],
+          "token_endpoint_auth_methods_supported": [
+            "none"
+          ],
+          "revocation_endpoint_auth_methods_supported": [
+            "none"
+          ],
+          "code_challenge_methods_supported": [
+            "S256"
+          ],
+          "scopes_supported": [
+            "claude:interact",
+            "offline_access"
+          ],
+          "authorization_response_iss_parameter_supported": false
+        }
+      },
+      {
+        "path": "/claude/mcp",
+        "status": 401,
+        "content_type": "application/json; charset=utf-8",
+        "www_authenticate": "Bearer resource_metadata=\"https://claude-mcp-git-feat-m1-u-b7a3ad-nick-cummings-projects-beae60b9.vercel.app/.well-known/oauth-protected-resource/claude/mcp\", scope=\"claude:interact\"",
+        "body": {
+          "error": "AUTHENTICATION_REQUIRED",
+          "message": "Connect Claude MCP with OAuth to use this endpoint."
+        }
+      },
+      {
+        "path": "/connection",
+        "status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "www_authenticate": null,
+        "html": true,
+        "connection_instructions": true,
+        "password_form": false
+      },
+      {
+        "path": "/sign-in",
+        "status": 410,
+        "content_type": "text/html; charset=utf-8",
+        "www_authenticate": null,
+        "html": true,
+        "connection_instructions": false,
+        "password_form": false
+      },
+      {
+        "path": "/api/auth/oauth2/authorize?client_id=synthetic-readonly-connectivity-check",
+        "status": 400,
+        "content_type": "application/json; charset=utf-8",
+        "www_authenticate": null,
+        "body": {
+          "error": "invalid_client",
+          "error_description": "Invalid client_id"
+        }
+      }
+    ],
+    "runtimeDatabaseCheck": "GET authorize with a deliberately nonexistent synthetic client returned 400 invalid_client after the application queried relay_oauth_clients; no enrollment/grant created.",
+    "productionUnchanged": {
+      "deploymentId": "dpl_3mFDxfLs85m9zEpFUn1XnAzA3GTa",
+      "commit": "a2e4dc007c7e431cf92e5de9b7b1355657003df5"
+    }
+  },
+  "codeCommit": "1a3dde1f3dd14f7d7c4909e028293f220d3f51a6"
+}

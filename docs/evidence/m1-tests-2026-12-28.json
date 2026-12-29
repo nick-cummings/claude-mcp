@@ -1,0 +1,790 @@
+{
+  "date": "2026-12-28",
+  "timezone": "America/Boise",
+  "phase": "M1 required per-user credentials",
+  "test_started_at": "2026-12-29T01:26:40.761000+00:00",
+  "scope": "Local implementation, actual PostgreSQL and Chromium; synthetic Anthropic transport only",
+  "vitest": {
+    "passed": 168,
+    "failed": 0,
+    "skipped": 0,
+    "test_files": 8,
+    "suites": [
+      {
+        "file": "account-mcp.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP discovers the protected endpoint while preserving the unauthenticated public probe",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP completes anonymous-first signup, key setup, consent, PKCE exchange and MCP requests",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP requires usable key setup even when a signed-in browser calls continue or consent directly",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP routes parallel authenticated users through their own keys and workspace contexts",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP rejects caller-selected owners and key fields at HTTP and MCP boundaries",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP requires a session, same-origin requests and JSON for every key mutation",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP preserves the old key after a failed replacement, then replaces it atomically",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP deletes stored material, blocks new Claude calls and permits refresh plus key repair",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP keeps provider revocation distinct from MCP authentication and supports repair",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP restores encrypted credentials, account cookies and OAuth tokens in a fresh runtime",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP signs out the browser session and keeps API keys out of logout responses",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP redacts unexpected provider echoes and returns only masked credential metadata",
+            "status": "passed"
+          },
+          {
+            "name": "account pages, OAuth and Claude MCP over HTTP reports database unavailability as a service problem without demanding OAuth reconnect",
+            "status": "passed"
+          },
+          {
+            "name": "incomplete operator configuration keeps the public probe available when account configuration is partial",
+            "status": "passed"
+          },
+          {
+            "name": "incomplete operator configuration keeps the public probe available when account configuration is malformed",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "auth.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "canonical auth configuration uses one stable origin for issuer, MCP audience and discovery",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration rejects a noncanonical origin: http://claude.example",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration rejects a noncanonical origin: https://claude.example/path",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration rejects a noncanonical origin: https://user:password@claude.example",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration rejects a noncanonical origin: https://claude.example/?secret=x",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration rejects a noncanonical origin: https://claude.example/#fragment",
+            "status": "passed"
+          },
+          {
+            "name": "canonical auth configuration supports loopback development without changing the production rule",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow publishes OAuth discovery with PKCE and unauthenticated DCR",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow requires sign-in and provides discovery when the MCP request is unauthenticated",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow holds a new user at key setup and then continues through consent",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow does not allow direct consent to bypass missing key setup",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rechecks the key after reaching a previously cleared consent page",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects a modified signed authorization query and an unbound continuation",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow retains the signed transaction when a page adds its own harmless parameters",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow issues audience-bound access and refresh tokens and resolves the signed-in owner",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow preserves account identity, sessions and grants across a new auth instance",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow keeps concurrent users and their separately authorized tokens distinct",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects a wrong PKCE verifier, then permits the correct verifier",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects code replay and a token request for another resource",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects issuance if the key was removed after the authorization code was created",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rotates refresh tokens, rejects reuse, and honors refresh revocation",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow keeps an existing OAuth connection usable for status and key repair after key deletion",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow requires the Claude permission and returns an insufficient-scope challenge",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects expired, wrong-issuer, wrong-audience, wrong-type and clientless JWTs",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow checks live session state for session-bound access tokens",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow checks live account and OAuth client status",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow keeps the first-party session JWT endpoint and internal grant checker off HTTP",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow rejects account mutations from an untrusted browser origin",
+            "status": "passed"
+          },
+          {
+            "name": "durable OAuth connection flow denies unsupported client-credentials grants and unregistered redirect URIs",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "credentials-postgres.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "real PostgreSQL credential persistence persists encrypted keys, reloads across new pools, and keeps owner selection parameterized",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence removes all secret columns on delete and allows an intentional new save",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence atomically prevents a pending save from undoing deletion (existing=false)",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence atomically prevents a pending save from undoing deletion (existing=true)",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence uses compare-and-swap for concurrent replacement and ignores stale revocation updates",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence cascades the credential row when its authenticated owner is deleted",
+            "status": "passed"
+          },
+          {
+            "name": "real PostgreSQL credential persistence sanitizes database failures instead of retaining parameter values or the underlying exception",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "credentials.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "credential encryption uses distinct IVs, keeps plaintext out of storage, and survives a new cipher instance",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects an otherwise valid record copied to another owner",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects an otherwise valid record copied to another revision",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects an otherwise valid record copied to another workspace",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects an otherwise valid record copied to removed workspace",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects a modified ciphertext without exposing the record",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects a modified tag without exposing the record",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects a modified iv without exposing the record",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption reads old encryption versions during rotation and uses the new active version for new writes",
+            "status": "passed"
+          },
+          {
+            "name": "credential encryption rejects invalid key configuration without echoing secret values",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation validates before persistence, returns masked status, and reloads from durable repository state",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation accepts new provider key prefixes and rejects unsafe HTTP credential characters",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not expose a full key when a very short synthetic key was accepted by validation",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation keeps parallel owner requests and workspace selections isolated",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation preserves an existing key when replacement validation fails",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation atomically replaces a key and immediately uses the replacement",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation deletes the active secret and stops later calls without touching another owner",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not let pending validation restore a deleted key (existing=false)",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not let pending validation restore a deleted key (existing=true)",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation rejects stale concurrent replacement instead of silently overwriting the newer one",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation marks a provider-rejected key unusable but does not treat it as an OAuth failure",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not let a stale provider rejection invalidate a replacement",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not invalidate a key for billing, permissions, rate limits or network errors",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation never falls back to an environment key when the owner has no usable key",
+            "status": "passed"
+          },
+          {
+            "name": "credential lifecycle and isolation does not impose an expiration on stored keys",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "download.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "download policy pins the DNS address with Node 24 family auto-selection enabled",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL http://files.oaiusercontent.com/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://127.0.0.1/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://[::1]/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://files.oaiusercontent.com:444/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://user:pass@files.oaiusercontent.com/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://files.oaiusercontent.com/x#fragment",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://files.oaiusercontent.com.evil.example/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://evil.example/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://arbitrary.blob.core.windows.net/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://arbitrary.s3.amazonaws.com/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL file:///etc/passwd",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL sandbox:/mnt/data/x.stl",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://probe.example/not-a-fixture",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects unsafe URL https://probe.example/fixtures/probe.txt?unexpected=1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits a documented or configured host https://files.oaiusercontent.com/x?signature=secret",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits a documented or configured host https://sdmntprwest.oaiusercontent.com/x",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits a documented or configured host https://oaisdmntprwest.blob.core.windows.net/container/file",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits a documented or configured host https://oaisdmntprwest.s3.us-west-2.amazonaws.com/file",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits a documented or configured host https://probe.example/fixtures/probe.txt",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 127.0.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 10.0.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 172.16.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 192.168.1.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 169.254.169.254",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 0.0.0.0",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 100.64.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 224.0.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 255.255.255.255",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP ::1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP ::",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP fc00::1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP fe80::1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP ::ffff:127.0.0.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects non-public IP 192.0.2.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits public IP 1.1.1.1",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits public IP 8.8.8.8",
+            "status": "passed"
+          },
+          {
+            "name": "download policy permits public IP 2606:4700:4700::1111",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects redirects without consuming their body",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects a declared oversized response before reading",
+            "status": "passed"
+          },
+          {
+            "name": "download policy enforces the byte limit without Content-Length",
+            "status": "passed"
+          },
+          {
+            "name": "download policy keeps all exact binary bytes within limit",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects incomplete bodies",
+            "status": "passed"
+          },
+          {
+            "name": "download policy reports expiration without leaking response bodies or signed URLs",
+            "status": "passed"
+          },
+          {
+            "name": "download policy rejects transformed/compressed responses for a byte-integrity test",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "probe.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "MCP protocol and authentication requires a token when public mode is absent or disabled",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication rejects a wrong token and an untrusted Origin",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication initializes, advertises the exact native file schema, and calls ping",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication allows persistent public mode with no expiration field",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication keeps public access after elapsed time and process restart",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication does not disable public probe access when an unused Anthropic credential is present",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication accepts ordinary source and binary STL files in public mode without special markers",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication returns standard image and downloadable-resource blocks",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication returns sanitized failures and does not persist or echo the uploaded file",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication validates missing file fields and oversized batches before download",
+            "status": "passed"
+          },
+          {
+            "name": "MCP protocol and authentication serves synthetic fixture bytes exactly",
+            "status": "passed"
+          },
+          {
+            "name": "independent byte receipts hashes fetched bytes and identifies binary STL without trusting claimed metadata",
+            "status": "passed"
+          },
+          {
+            "name": "independent byte receipts reports the fixture marker as diagnostic metadata",
+            "status": "passed"
+          },
+          {
+            "name": "independent byte receipts enforces combined size and passes remaining allowance to downloader",
+            "status": "passed"
+          },
+          {
+            "name": "independent byte receipts generates marked fixtures of the promised dimensions",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "provider.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "Anthropic credential validation calls only the Models API with explicit credentials, fixed origin and no redirect following",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation omits workspace selection for workspace-scoped keys even when ambient headers specify one",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 401 safely as authentication_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 400 safely as invalid_request_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 400 safely as invalid_request_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 404 safely as not_found_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 403 safely as permission_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 402 safely as billing_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 400 safely as invalid_request_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 429 safely as rate_limit_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 429 safely as rate_limit_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 500 safely as api_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies HTTP 400 safely as invalid_request_error",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation classifies structured organization/credit errors without exposing details",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation does not turn invalid input into network traffic",
+            "status": "passed"
+          },
+          {
+            "name": "Anthropic credential validation sanitizes a low-level network exception containing a key",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls runs simultaneous streaming requests with each owner\u2019s own key and workspace",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls uses the provider maximum when omitted, preserves conversation turns, and returns only visible text and usage",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls does not clamp caller-specified output settings or perform a model lookup when supplied",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls asks for max_tokens if model metadata does not publish a maximum",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls paginates available models and returns safe capability metadata",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls never uses an operator credential for an owner with no saved key",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls marks rejected saved credentials for repair while preserving the caller\u2019s OAuth session",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls does not echo an API key even if a provider response unexpectedly contains it",
+            "status": "passed"
+          },
+          {
+            "name": "per-user Claude calls validates a replacement through the real SDK metadata path before making it available",
+            "status": "passed"
+          }
+        ]
+      },
+      {
+        "file": "runtime.test.ts",
+        "status": "passed",
+        "tests": [
+          {
+            "name": "deployment configuration boundaries retains certificate verification with remote URL flags: ssl=false",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries retains certificate verification with remote URL flags: sslmode=disable",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries retains certificate verification with remote URL flags: sslmode=no-verify",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries retains certificate verification with remote URL flags: sslmode=require&uselibpqcompat=true",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries permits a non-TLS loopback database for local development",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries does not infer per-user setup from a shared Anthropic environment key",
+            "status": "passed"
+          },
+          {
+            "name": "deployment configuration boundaries does not include malformed database configuration in thrown errors",
+            "status": "passed"
+          }
+        ]
+      }
+    ]
+  },
+  "browser": {
+    "passed": 9,
+    "failed": 0,
+    "javascript_errors": 0,
+    "checks": [
+      "Anonymous OAuth sign-up arrives at required key setup",
+      "Rejected key is cleared and cannot complete connection",
+      "Validated key continues to consent with callback destination shown",
+      "Browser consent yields a usable PKCE authorization code and separate tokens",
+      "Saved status is masked, secret input is empty, and mobile page fits viewport",
+      "Failed replacement preserves saved key in the actual UI",
+      "Deletion persists after browser reload",
+      "Sign-out and sign-in reuse the same account and replacement key",
+      "No JavaScript errors, key-bearing URLs, or inference calls during setup"
+    ],
+    "driver": "Playwright 1.66.1",
+    "binary": "@sparticuz/chromium from npm; standard Playwright CDN download unavailable in this executor",
+    "artifacts": "Temporary local desktop consent and mobile account screenshots inspected; synthetic account only"
+  },
+  "typecheck": "passed",
+  "build": "passed",
+  "postgres": "PostgreSQL 19.0 via embedded-postgres 19.0.0-beta.20 in a disposable local cluster; isolated schemas",
+  "dependency_audit": {
+    "info": 0,
+    "low": 0,
+    "moderate": 0,
+    "high": 0,
+    "critical": 0,
+    "total": 0
+  },
+  "live_anthropic_calls": 0,
+  "claude_credits_used": 0,
+  "hosted_m1": {
+    "status": "blocked",
+    "reason": "Persistent account database not provisioned. Vercel connector lacks Neon provisioning and browser lacks signed-in session. Neon connection requested."
+  },
+  "native_chatgpt_oauth": "not_run",
+  "real_anthropic_validation_and_inference": "not_run",
+  "github_ci": {
+    "status": "passed",
+    "implementation_commit": "a3b8591c139d81ecaa05fc83dc74f2e9e9657426",
+    "run_url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229",
+    "job_url": "https://github.com/nick-cummings/claude-mcp/actions/runs/52425388229/job/162171497805",
+    "postgres": "PostgreSQL 18 service",
+    "steps": [
+      "npm ci",
+      "strict TypeScript",
+      "all database-backed and regression tests",
+      "standard Playwright Chromium installation",
+      "browser onboarding tests",
+      "build"
+    ],
+    "all_steps": "success"
+  },
+  "existing_m0": "Live endpoint unchanged; 60 local probe/download regressions passed. Earlier native M0 results remain separate."
+}

@@ -1,207 +1,259 @@
 # Connection flow and per-user Claude API keys
 
-**Status: M1 design decision, December 28, 2026. Not implemented or deployed.**
-The current M0 file-transfer probe remains the verified implementation described
-in [COMPATIBILITY.md](COMPATIBILITY.md).
+> Historical M1 design. The active implementation replaces user accounts and
+> passwords with connection-only OAuth. See [M2 connection relay](M2-CONNECTION-RELAY.md)
+> and the current [README](../README.md). Do not follow M1 sign-up or secret setup
+> instructions for a new M2 deployment. Existing legacy tables are left untouched.
 
-## Decision
+
+**Status: implemented M1 application code, December 28, 2026.** The complete
+local run passed 168 automated tests with no skips, plus nine real Chromium
+account-flow checks. Tests use a real PostgreSQL database and synthetic provider
+responses. Strict TypeScript checking and the build also passed. Hosted account infrastructure, a
+real-key inference test, and native ChatGPT OAuth verification remain pending.
+See [M1 setup and evidence](M1-USER-KEYS.md) for the precise verification status.
+The previously verified M0 probe remains available at `/mcp`.
+
+## Decision and implemented scope
 
 Each user supplies their own Anthropic Developer API key when connecting the
-Claude integration. Store it securely on the backend, associate it with that
-authenticated user, and reuse it for their subsequent Claude interactions.
-Returning users do not need to paste the same key for each chat or reconnect.
+Claude integration. The backend encrypts and durably stores it under the
+signed-in account, then reuses it for that account's Claude requests. A returning
+user does not need to paste the same key for each chat or reconnect.
 
-Require key setup before completing a new user's Claude connection. This is the
-user-requested product requirement, not a trial window or automatic shutdown.
-Do not add an application-imposed key expiration, mandatory budget, or automatic
-deletion deadline. Anthropic's actual credential policies and the key owner's
-choices still apply.
+A new OAuth connection cannot complete without a validated saved credential.
+This is the requested connection requirement. There is no application trial
+window, key-expiration date, mandatory spending budget, or automatic credential
+deletion deadline. Provider-imposed expiration and revocation still apply.
+
+M1 implements text collaboration at `/claude/mcp`. It does not add stored
+conversation transcripts, file review, artifact storage, or a CAD worker. The
+caller explicitly supplies any prior conversation turns needed for a follow-up.
 
 ## Two separate credentials
 
 | Credential | Used by | Purpose |
 | --- | --- | --- |
-| Our service's OAuth token | ChatGPT calling Claude MCP | Identify the connected user and authorize access to that user's sessions and files |
-| User's Anthropic API key | Claude MCP calling Anthropic | Run Claude requests under the account/workspace represented by that key |
+| Service OAuth token | ChatGPT calling Claude MCP | Identify the connected account and authorize Claude tools |
+| User's Anthropic Developer API key | Claude MCP calling Anthropic | Bill and authorize downstream requests through that user's provider account/workspace |
 
-The Claude key is not the MCP bearer token, OAuth client secret, or user identity.
-It is never supplied through a chat message or an MCP tool argument. The model
-does not receive it in tool results or prompts.
+The Claude key is not an MCP bearer token, OAuth client secret, or identity
+selector. It is never supplied through a chat message or an MCP tool argument.
+The model does not receive it in prompts, token claims, or tool results.
 
-OpenAI's supported authenticated connection uses OAuth 2.1; ChatGPT does not
-present arbitrary customer API keys to an MCP server. Collect the downstream
-Claude credential on our HTTPS account/setup page within the authorization
-journey. Use an established OAuth/OIDC provider or implementation that supports
-the MCP contract rather than inventing a new authentication protocol.
+## Connection experience
 
-## User connection experience
+1. ChatGPT begins OAuth against `/claude/mcp`. The public discovery documents
+   identify the authorization server at `/api/auth`.
+2. The user signs in or creates a Claude MCP account at `/sign-in`.
+3. Better Auth's post-login step checks the account's durable key status. If no
+   usable saved key exists, it directs the user to `/account/claude-key`.
+4. The user enters a Developer API key and an optional workspace ID. The form
+   sends the candidate directly to the backend over HTTPS.
+5. The backend makes an authenticated Models API request. On success, it encrypts
+   the candidate and atomically saves it under the authenticated account.
+6. The account page resumes the library-owned authorization transaction. The
+   user approves the connection, and ChatGPT exchanges its authorization code
+   using PKCE.
+7. ChatGPT receives the service's OAuth tokens. Each Claude tool request verifies
+   those tokens, obtains the owner from their trusted identity, and loads that
+   owner's saved provider credential.
 
-1. The user selects **Connect** for Claude MCP. ChatGPT starts the supported OAuth
-   authorization flow and opens our sign-in/setup experience.
-2. The user signs in. Resolve an internal owner ID from the verified identity's
-   issuer and subject. An email, chat ID, caller-supplied user ID, or API key does
-   not establish ownership.
-3. If the account has no usable saved credential, show a required **Claude API
-   key** field. Explain that the bridge will use this key for the user's requested
-   Claude interactions. Offer workspace selection when the key requires it.
-4. Submit the candidate over HTTPS directly to the backend. Validate it through
-   an authenticated provider metadata request, such as the Models API. Validation
-   establishes current authentication/access; it does not guarantee available
-   credit, model permissions, or success of a future generation request. Do not
-   perform a billed sample generation merely to validate a key.
-5. Save the credential securely under that owner, then complete the pending OAuth
-   authorization through the provider/library. Bind setup to the authenticated
-   browser session and pending authorization transaction; never trust a supplied
-   return URL or owner selector.
-6. ChatGPT receives our service's token and uses it on later MCP requests. The
-   Claude key stays on the backend.
-7. On reconnect, reuse the existing owner and stored key. Ask for a replacement
-   only when it is missing or has been identified as unusable.
+The key requirement is checked at the post-login step, consent, and the
+initial authorization-code token exchange. Changing a query parameter or
+submitting consent directly does not bypass key setup. Deleting the key while
+an authorization is in progress prevents that initial connection from finishing.
+Existing grants may still refresh after key deletion so connection status and
+the repair link remain usable; inference independently requires a saved key.
 
-OAuth discovery and bootstrap endpoints remain accessible as required by the
-protocol. The authenticated MCP calls and user account/credential operations
-verify their respective tokens or browser sessions. An established OAuth
-implementation handles authorization code, PKCE, callback, state, and token
-lifecycle requirements. Normal token refresh is separate from the removed M0
-deployment expiration.
+### Account identity
 
-### Provider key and workspace handling
+Better Auth owns password authentication, browser sessions, authorization codes,
+PKCE, OAuth tokens, and signing keys. The stable internal user ID is the
+credential owner. Tool arguments, email addresses, caller-provided IDs, and API
+keys do not select that owner.
 
-Request an Anthropic **Developer API key**, not an Admin API key. A key can be
-scoped to one workspace or to the organization. An organization-scoped key
-requires a workspace ID on Claude API requests; save that selection with the
-credential and send the documented `anthropic-workspace-id` header. A
-workspace-scoped key can omit the header. Validate the selected workspace with
-the candidate key instead of assuming a deployment-wide workspace.
+The current account UI uses email and password. **Email verification and
+password-recovery email delivery are not configured.** An email address is a
+login identifier, not a verified external identity or permission to link another
+account. Automatic account linking is disabled. Browser session state and OAuth
+state are stored in PostgreSQL rather than a process-local map.
 
-Distinguish a rejected credential from a required workspace, insufficient
-permissions, provider outage, rate limit, or billing error. A failed validation
-request must not overwrite a previously usable saved key.
+### OAuth and browser boundaries
 
-## Durable storage
+The implementation uses Better Auth and `@better-auth/oauth-provider`, with
+OAuth authorization-code and refresh-token grants, PKCE S256, and dynamic client
+registration. Resource metadata is public; protected Claude calls require the
+`claude:interact` scope.
 
-Use a managed secret store, or authenticated encryption through an established
-library backed by a separately managed encryption key. Reuse the planned
-database for user ownership and credential metadata. Database disk encryption
-alone is not the entire credential-storage design.
+The resource verifier checks the configured issuer and audience, token type,
+expiry, subject, authorized client, and required scope. It also asks the OAuth
+library to check live client/resource state, the associated session when the
+grant has one, and whether the user still exists. Browser-session JWT issuance
+is disabled; a browser session token cannot substitute for an OAuth access token.
+The canonical issuer and resource URL come from configured origin settings,
+not an incoming Host header.
 
-A minimal credential record contains:
+OAuth continuation parameters are signed and verified by the library. The
+account page does not accept arbitrary return URLs or account selectors.
+Credential changes require a signed-in browser session, the same Origin as the
+account page, and JSON input. Pages use a nonce-based content security policy,
+no-referrer policy, no-store caching, escaped display values, and no third-party
+analytics scripts.
 
-| Field | Meaning |
+## Provider key and workspace handling
+
+Use an Anthropic **Developer API key**, not an Admin API key or a consumer Claude
+subscription token. Key validation does not depend on a hardcoded key prefix;
+Anthropic determines whether the credential is accepted.
+
+A key may be scoped to one workspace or to an organization. Organization-scoped
+keys require an `anthropic-workspace-id` header. The optional workspace field is
+saved with the credential, validated in that context, and sent on every provider
+request. A workspace-scoped key can omit it.
+
+Validation calls `GET /v1/models` with a one-model page request, not a generation
+request. A successful response establishes current authentication/metadata
+access. It does not guarantee available credit, access to a particular model,
+or success of a later inference request. An empty model list is not misreported
+as an invalid key.
+
+Provider errors distinguish invalid/revoked keys, missing or invalid workspace
+selection, permissions, billing/spending limits, rate limits, network failures,
+and temporary service failures. Only a provider authentication rejection marks
+the saved credential as needing attention. A transient failure, model error, or
+billing issue does not erase an otherwise valid key.
+
+## Durable encrypted storage
+
+PostgreSQL holds Better Auth's state and a `claude_credentials` record per owner.
+The application encrypts provider keys with Node/OpenSSL's standard
+**AES-256-GCM**, using a random IV and a separately configured 32-byte encryption
+key. Authenticated metadata binds the owner, credential revision, workspace,
+and encryption-key ID to the ciphertext.
+
+| Stored field | Purpose |
 | --- | --- |
-| `owner_id` | Internal owner derived from authenticated identity |
-| `secret_ref` or encrypted secret | Managed-store reference or protected credential payload |
-| `workspace_id` | Optional selected Anthropic workspace |
-| `display_suffix` | Short masked identifier for the account page |
-| `credential_version` | Identifies the active replacement/version |
-| `status` | Whether the credential is usable or needs attention |
+| `owner_id` | Stable internal account ID, with a foreign key to the auth user |
+| `credential_version` | Revision used to prevent stale updates and deletion races |
+| `status` | `ready`, `needs_attention`, or a non-secret `missing` tombstone |
+| `encryption_key_id`, `ciphertext`, `iv`, `auth_tag` | Standard authenticated-encryption material |
+| `display_suffix` | Short masked hint for the account page |
+| `workspace_id` | Optional validated provider workspace context |
 | `created_at`, `updated_at`, `validated_at` | Operational metadata |
 
-Keep encryption keys outside the credential database, preferably in a managed
-key service. If encrypted columns are chosen, use the library's standard
-authenticated-encryption format and preserve the metadata required for rotation.
-Do not create a custom encryption scheme. Restrict decryption to the backend
-workload that calls Anthropic, and audit credential changes without secret values.
+`CREDENTIAL_ENCRYPTION_KEYS` contains the server's versioned encryption keys,
+and `CREDENTIAL_ENCRYPTION_KEY_ID` selects the active version. These are protected
+infrastructure secrets stored outside the database, such as sensitive Vercel
+environment variables. They are not users' Anthropic API keys. `BETTER_AUTH_SECRET`
+is separate auth infrastructure key material.
 
-The backend must recover the key to send provider requests, so a one-way password
-hash cannot replace encrypted storage. Encryption protects stored values; the
-authorized backend necessarily has access while using a key. Do not claim that
-no backend component or privileged operator could ever access it.
+The authorized backend necessarily decrypts a saved key to call Anthropic. This
+design protects stored values; it does not claim that a compromised backend or
+an operator with both database and encryption-key access cannot recover them.
+A one-way password hash could not serve this provider-authentication use case.
 
-The key entry page uses a password-style input and a protected server submission.
-Do not put keys in URLs, browser local storage, analytics, request-body logs,
-traces, exception dumps, tool schemas/results, transcripts, repository files,
-public object storage, or generated CAD code. After saving, return only masked
-status metadata. Do not provide a read-back endpoint for the full plaintext key.
+The account API returns only status, workspace, masked suffix, and timestamps.
+There is no endpoint to retrieve plaintext. The key form clears its key input
+after submission; it does not put the key into browser local storage or URLs.
+The server does not log credential-form bodies or serialize raw provider errors.
+The provider SDK has logging and tracing disabled for these clients.
+
+### Encryption-key rotation
+
+Add a new random encryption key to the versioned map and select its ID as active.
+New saves use that version. Keep the old key material available until every
+existing encrypted record that refers to it has been rewritten through a
+controlled decrypt/re-encrypt operation or an intentional user replacement.
+
+There is no automatic bulk rotation command in this phase. Removing an old
+key prematurely makes its records unreadable; changing only the database's key
+ID does not rotate a ciphertext. Preserve the required key versions when
+restoring a database backup.
 
 ## Request routing and user isolation
 
-For every Claude operation:
+Every Claude operation:
 
-1. Verify the MCP OAuth token and resolve the owner from its trusted identity.
-2. Authorize every referenced session, artifact, and job against that owner.
-3. Load that owner's active credential and workspace selection.
-4. Supply the credential explicitly to the Anthropic SDK for this request.
-5. Return Claude's visible result and usage, with no credentials or raw provider
-   request headers in the response.
+1. Verifies the MCP OAuth identity and required scope.
+2. Resolves the owner from that identity.
+3. Loads the owner's current saved credential and workspace selection.
+4. Creates a new Anthropic client with the explicit credential.
+5. Returns visible text or model metadata plus usage, without credentials or
+   provider request headers.
 
-Do not mutate a global SDK client or `process.env` to switch users. Do not select
-credentials from a model-supplied owner/key ID. A missing or unusable user key
-must never fall back to a shared `ANTHROPIC_API_KEY` and charge the operator.
-Infrastructure secrets belong in deployment configuration; users' credentials
-are durable per-user records, not a growing set of Vercel environment variables.
+There is no shared mutable SDK client, per-request mutation of `process.env`, or
+fallback to a global `ANTHROPIC_API_KEY`. A missing key returns a repair error.
+The transport fixes the provider origin to `https://api.anthropic.com`, refuses
+redirects, and reasserts the selected owner's authorization/workspace headers.
+Ambient SDK environment settings cannot substitute another key or workspace.
 
-Keep provider credentials out of the CAD worker. A worker receives authorized
-input artifacts and execution instructions, not the user's Claude key. If work
-is queued later, recheck owner authorization and credential state when starting
-each provider call instead of embedding a key in the job payload.
+The current tool schemas expose no owner or credential selector. Future sessions,
+artifacts, downloads, and jobs must apply the same owner checks before access.
+A future CAD worker must receive authorized task inputs, not provider secrets.
 
-## Replacement, deletion, and errors
+## Replacement, deletion, and revocation
 
-- **Replace:** validate the candidate and workspace, then atomically activate the
-  new credential. Failed replacement preserves the existing key.
-- **Delete saved key:** immediately prevent subsequent Claude calls and delete
-  the active stored secret. If the secret store deletes asynchronously, tombstone
-  the credential and retry deletion until it completes; disabling use alone is
-  not completion of a delete request. Discussions and artifacts have their own
-  deletion controls. Explain backup handling rather than promising instant
-  erasure from every infrastructure copy.
-- **Provider revocation or expiration:** mark the credential as needing attention
-  and return a settings link and a specific provider-credential error. Do not
-  mislabel it as an invalid ChatGPT OAuth token. Provider requests already in
-  flight may have completed; deleting a key cannot reverse billed work.
-- **Disconnect:** revoking the MCP connection ends that connection's access.
-  Do not assume that a ChatGPT disconnect automatically notifies our backend or
-  deletes the saved key. Provide explicit account-page deletion and document
-  any reliable disconnect-event behavior only after testing it.
-- **Retention:** reuse the saved credential until the user replaces/deletes it
-  or the provider makes it unusable. No arbitrary application expiry is added.
+**Replacement:** read the current revision, validate the candidate without
+changing it, then atomically save only if that revision is still current. A
+failed validation leaves the old key intact. A concurrent replacement reports a
+conflict instead of silently overwriting whichever change completed first.
 
-The settings page should show connection/key status, a masked identifier,
-workspace when applicable, and **Replace key** / **Delete saved key** actions.
-Credentials are managed through this page, not conversational tool calls.
+**Delete saved key:** immediately clear ciphertext, IV, tag, encryption-key ID,
+masked suffix, workspace, and validation timestamp. Keep only a non-secret
+owner/revision tombstone so a previously started validation cannot restore the
+deleted key. Subsequent inference requests fail until a new key is saved.
+Already-running provider requests may have completed and may still be billed.
+Deletion does not revoke the provider key at Anthropic.
 
-## Acceptance criteria
+Database backups, replicas, and recovery history follow the database provider's
+retention policies. Clearing the active row does not promise instant erasure of
+every infrastructure backup. Deleting an auth account cascades its active
+credential row; a self-service account-deletion UI is not part of this phase.
 
-- A new user cannot finish the Claude connection without supplying and saving a
-  usable key; the setup form is bound to the authenticated account and OAuth flow.
-- Reconnection and a backend restart preserve the account-to-key association.
-- Concurrent users A and B call Anthropic with their respective credentials;
-  neither session/artifact IDs nor caller arguments can select the other's key.
-- Workspace-specific and organization-scoped keys use the correct workspace
-  handling; permission/workspace errors are distinguished from invalid keys.
-- A missing key never falls back to an operator credential, including when an
-  `ANTHROPIC_API_KEY` environment variable exists.
-- Replacement is atomic, deletion stops new calls, and revoked keys produce a
-  useful repair path without deleting unrelated user content.
-- Logs, traces, OAuth redirects, tool results, provider errors, and stored
-  transcripts contain no key values. Credential-at-rest protection and access
-  controls are verified using established libraries/services.
-- Native ChatGPT connection, disconnect/reconnect, token refresh, and one
-  explicitly authorized Claude call are tested after the implementation exists.
-  Mocked provider tests use fake credentials and incur no Claude charges.
+**Provider rejection:** mark only the exact credential revision that was used.
+An old request receiving a 401 cannot invalidate a key that was replaced while
+it was running. Return an account-settings link and a provider-key error; do not
+report that error as an invalid ChatGPT OAuth token.
 
-## Implementation scope and next decisions
+**OAuth revocation and disconnect:** the OAuth library controls grant/token
+lifecycle. A signed access token can remain valid until its expiry after a
+refresh token is revoked, particularly for offline grants without a browser
+session. Live user/client/session checks help where applicable, but are not a
+claim of immediate invalidation of every issued JWT. Browser sign-out is also
+not a guarantee that an offline OAuth connection has been revoked.
 
-The M1 implementation needs an OAuth/OIDC provider compatible with ChatGPT's MCP
-connection contract, a small sign-in/key-management page, durable identity and
-credential storage, and per-request Anthropic client construction. Choose the
-identity provider and secret-storage implementation as concrete infrastructure
-decisions; this document does not provision them or alter the running probe.
+No verified ChatGPT disconnect event deletes the provider key in this phase.
+Use the account page's explicit **Delete saved key** action to stop new Claude
+inference immediately. Native disconnect, reconnect, and refresh behavior still
+need to be tested against the deployed integration.
 
-Anthropic also documents a beta OAuth Linked Billing option. It has organization
-eligibility and billing semantics distinct from direct use of a customer's key.
-It is a possible later alternative, not a dependency or silent replacement for
-this requested bring-your-own-key design. Signing in with Claude alone is an
-identity feature and does not by itself authorize inference billing.
+## Acceptance and deployment status
 
-## Sources checked December 28, 2026
+The implemented requirements have passing component, HTTP integration, and
+browser tests for actual OAuth behavior, PKCE, key-setup enforcement, database
+persistence, encrypted storage, owner/workspace binding, concurrent user
+isolation, replacement/deletion races, safe errors, and missing-key behavior. See the [M1 matrix](M1-USER-KEYS.md#acceptance-and-evidence)
+for executed versus pending checks. Simulated provider responses do not establish
+live Anthropic billing or native ChatGPT compatibility.
+
+The hosted M1 database and server secrets are not provisioned yet. Local code
+and tests are not a deployed service. The existing public M0 probe remains
+separate and functional. A real user key must be entered on the completed HTTPS
+account page after deployment; it should never be supplied in chat to unblock
+provisioning.
+
+## Sources
 
 - [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth)
 - [OpenAI plugin connection and refresh](https://developers.openai.com/plugins/deploy/connect-chatgpt)
-- [Anthropic Developer API keys, SDK use, and workspace selection](https://platform.claude.com/docs/en/manage-claude/api-keys)
+- [Better Auth OAuth Provider](https://better-auth.com/docs/plugins/oauth-provider)
+- [Better Auth OAuth sign-in flow](https://better-auth.com/docs/plugins/oauth-provider/sign-in-flow)
+- [Anthropic Developer API keys and workspace selection](https://platform.claude.com/docs/en/manage-claude/api-keys)
 - [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list)
+- [Anthropic errors](https://platform.claude.com/docs/en/api/errors)
 - [OWASP secrets management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)
-- [Claude Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview)
-- [Anthropic Linked Billing](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing)
-- [Sign in with Claude](https://platform.claude.com/docs/en/manage-claude/oauth-apps/sign-in-with-claude)
+
+Anthropic's beta OAuth Linked Billing is a possible later alternative with
+different eligibility and billing semantics. It is not a dependency or a silent
+replacement for this requested per-user API-key flow.
