@@ -16,13 +16,13 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
 
   beforeAll(async () => {
     await admin.query(`CREATE SCHEMA "${schema}"`);
-    await database.query('CREATE TABLE "user" (id TEXT PRIMARY KEY)');
+    await database.query('CREATE TABLE relay_connections (id TEXT PRIMARY KEY, revoked_at TIMESTAMPTZ)');
     await database.query(CREDENTIALS_SCHEMA_SQL);
   });
 
   beforeEach(async () => {
-    await database.query('TRUNCATE claude_credentials, "user" CASCADE');
-    await database.query('INSERT INTO "user"(id) VALUES ($1), ($2)', ['A', 'B']);
+    await database.query('TRUNCATE relay_credentials, relay_connections CASCADE');
+    await database.query('INSERT INTO relay_connections(id) VALUES ($1), ($2)', ['A', 'B']);
   });
 
   afterAll(async () => {
@@ -34,7 +34,7 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
   it('persists encrypted keys, reloads across new pools, and keeps owner selection parameterized', async () => {
     await vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' });
     await vault.save('B', { apiKey: KEY_B });
-    const row = (await database.query('SELECT * FROM claude_credentials WHERE owner_id = $1', ['A'])).rows[0];
+    const row = (await database.query('SELECT * FROM relay_credentials WHERE owner_id = $1', ['A'])).rows[0];
     expect(JSON.stringify(row)).not.toContain(KEY_A);
     expect(row.ciphertext).toBeTruthy();
     const restartedPool = new Pool({ connectionString, options: `-c search_path=${schema}` });
@@ -49,7 +49,7 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
   it('removes all secret columns on delete and allows an intentional new save', async () => {
     await vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' });
     await vault.delete('A');
-    const row = (await database.query('SELECT * FROM claude_credentials WHERE owner_id = $1', ['A'])).rows[0];
+    const row = (await database.query('SELECT * FROM relay_credentials WHERE owner_id = $1', ['A'])).rows[0];
     for (const field of ['ciphertext', 'iv', 'auth_tag', 'encryption_key_id', 'display_suffix', 'workspace_id', 'validated_at']) expect(row[field]).toBeNull();
     await expect(vault.withCredential('A', async () => 'unreachable')).rejects.toMatchObject({ code: 'CLAUDE_KEY_REQUIRED' });
     await vault.save('A', { apiKey: KEY_B });
@@ -78,11 +78,84 @@ describe.skipIf(!connectionString)('real PostgreSQL credential persistence', () 
     expect(await vault.withCredential('A', async key => key.apiKey)).toBe(KEY_B);
   });
 
-  it('cascades the credential row when its authenticated owner is deleted', async () => {
+  it('cascades the credential row when its owning connection is deleted', async () => {
     await vault.save('A', { apiKey: KEY_A });
-    await database.query('DELETE FROM "user" WHERE id = $1', ['A']);
+    await database.query('DELETE FROM relay_connections WHERE id = $1', ['A']);
     expect(await repository.get('A')).toBeNull();
-    await expect(vault.save('unknown-owner', { apiKey: KEY_A })).rejects.toMatchObject({ code: 'CREDENTIAL_STORAGE_UNAVAILABLE' });
+    await expect(vault.save('unknown-owner', { apiKey: KEY_A })).rejects.toMatchObject({ code: 'CREDENTIAL_CHANGED' });
+  });
+
+  it('reruns the additive schema without reading or changing legacy account records', async () => {
+    await database.query('CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, marker TEXT)');
+    await database.query('INSERT INTO "user" (id, marker) VALUES ($1, $2) ON CONFLICT DO NOTHING', ['legacy-dummy', 'leave-unchanged']);
+    await vault.save('A', { apiKey: KEY_A });
+    const before = await repository.get('A');
+    await database.query(CREDENTIALS_SCHEMA_SQL);
+    expect(await repository.get('A')).toEqual(before);
+    expect((await database.query('SELECT marker FROM "user" WHERE id = $1', ['legacy-dummy'])).rows[0].marker).toBe('leave-unchanged');
+  });
+
+  it('uses a PoolClient transaction for enrollment and rolls back owner and key together', async () => {
+    const client = await database.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('INSERT INTO relay_connections (id) VALUES ($1)', ['uncommitted']);
+      const pending = new CredentialVault({ repository: new PostgresCredentialRepository(client), cipher, validate: async () => {} });
+      await pending.save('uncommitted', { apiKey: KEY_A });
+      expect(await pending.hasUsableKey('uncommitted')).toBe(true);
+      expect(await repository.get('uncommitted')).toBeNull();
+      await client.query('ROLLBACK');
+    } finally { client.release(); }
+    expect(await repository.get('uncommitted')).toBeNull();
+    expect((await database.query('SELECT id FROM relay_connections WHERE id = $1', ['uncommitted'])).rowCount).toBe(0);
+  });
+
+  it('does not save a key to a revoked connection even after a successful validation', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    const started = deferred(), gate = deferred();
+    const delayed = new CredentialVault({ repository, cipher, validate: async () => { started.resolve(); await gate.promise; } });
+    const saving = delayed.save('A', { apiKey: KEY_B });
+    await started.promise;
+    await database.query('UPDATE relay_connections SET revoked_at = now() WHERE id = $1', ['A']);
+    await vault.delete('A');
+    gate.resolve();
+    await expect(saving).rejects.toMatchObject({ code: 'CREDENTIAL_CHANGED' });
+    expect((await repository.get('A'))!.encrypted).toBeNull();
+    await expect(vault.save('A', { apiKey: KEY_B })).rejects.toMatchObject({ code: 'CREDENTIAL_CHANGED' });
+  });
+
+  it('records provider validation separately from activity, monotonically and for the same active revision only', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    const record = (await repository.get('A'))!;
+    const time = new Date(record.validatedAt!.getTime() + 1000);
+    expect(await repository.recordValidation('A', record.version, time)).toBe(true);
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
+    expect(await repository.recordSuccess('A', record.version, time)).toBe(true);
+    expect((await repository.get('A'))!.lastUsedAt).toEqual(time);
+    await repository.recordSuccess('A', record.version, new Date(time.getTime() - 500));
+    expect((await repository.get('A'))!.lastUsedAt).toEqual(time);
+    await repository.markNeedsAttention('A', record.version);
+    expect(await repository.recordValidation('A', record.version, new Date(time.getTime() + 1000))).toBe(false);
+    expect(await repository.recordSuccess('A', record.version, new Date(time.getTime() + 1000))).toBe(false);
+    expect((await repository.get('A'))!.status).toBe('needs_attention');
+    await vault.save('A', { apiKey: KEY_B });
+    expect(await repository.recordSuccess('A', record.version, new Date(time.getTime() + 2000))).toBe(false);
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
+  });
+
+  it('stops a stale revalidation from authorizing work after the saved key was deleted', async () => {
+    await vault.save('A', { apiKey: KEY_A });
+    await database.query("UPDATE relay_credentials SET validated_at = now() - interval '2 days' WHERE owner_id = $1", ['A']);
+    const started = deferred(), gate = deferred();
+    const delayed = new CredentialVault({ repository, cipher, validate: async () => { started.resolve(); await gate.promise; } });
+    let operationCalled = false;
+    const work = delayed.withCredential('A', async () => { operationCalled = true; });
+    await started.promise;
+    await vault.delete('A');
+    gate.resolve();
+    await expect(work).rejects.toMatchObject({ code: 'CREDENTIAL_CHANGED' });
+    expect(operationCalled).toBe(false);
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
   });
 
   it('sanitizes database failures instead of retaining parameter values or the underlying exception', async () => {

@@ -1,0 +1,87 @@
+{
+  "date": "2026-12-29",
+  "milestone": "M2 connection relay",
+  "environment": {
+    "node": "24.24.0",
+    "postgres": "18.7 (disposable local)",
+    "chromium": "158.0.8127.0",
+    "provider": "injected synthetic Anthropic HTTP transport"
+  },
+  "typecheck": "passed",
+  "build": "passed; local build has no live database settings",
+  "vitest": {
+    "files": 8,
+    "total": 220,
+    "passed": 220,
+    "failed": 0,
+    "skipped": 0,
+    "files_summary": [
+      {
+        "file": "account-mcp.test.ts",
+        "status": "passed",
+        "tests": 23
+      },
+      {
+        "file": "auth.test.ts",
+        "status": "passed",
+        "tests": 41
+      },
+      {
+        "file": "credentials-postgres.test.ts",
+        "status": "passed",
+        "tests": 12
+      },
+      {
+        "file": "credentials.test.ts",
+        "status": "passed",
+        "tests": 41
+      },
+      {
+        "file": "download.test.ts",
+        "status": "passed",
+        "tests": 45
+      },
+      {
+        "file": "probe.test.ts",
+        "status": "passed",
+        "tests": 15
+      },
+      {
+        "file": "provider.test.ts",
+        "status": "passed",
+        "tests": 28
+      },
+      {
+        "file": "runtime.test.ts",
+        "status": "passed",
+        "tests": 15
+      }
+    ]
+  },
+  "browser": {
+    "browser": "158.0.8127.0",
+    "passed": 13,
+    "checks": [
+      "Top-level authorize navigation reaches HTML key setup with submission disabled and no account fields",
+      "Top-level navigation requesting JSON still redirects to a real HTML setup page",
+      "Cancel returns an OAuth access_denied response without a provider call or persisted connection",
+      "Rejected synthetic key is cleared, remains blocked, and leaves no persisted connection",
+      "A valid synthetic key finishes consent and returns a PKCE authorization code without password setup",
+      "Browser-issued OAuth tokens initialize MCP and authorize status and synthetic model metadata",
+      "Connection settings show only masked key status and fit a mobile viewport",
+      "Failed replacement preserves the saved key and clears the rejected input",
+      "Successful key replacement persists across browser reload",
+      "Separate browser connections retain independent keys and MCP identities",
+      "Deleting one connection revokes its access and refresh tokens while the other remains usable",
+      "Reconnect starts a fresh key-only enrollment and never recovers a deleted connection",
+      "No page JavaScript errors, key-bearing URLs, external browser requests, or live provider calls"
+    ],
+    "provider": "injected synthetic Models API",
+    "liveAnthropicCalls": 0,
+    "schema": "isolated PostgreSQL test schema"
+  },
+  "liveAnthropicCalls": 0,
+  "nativeChatgptOAuth": "not tested",
+  "liveClaudeRoundTrip": "not tested",
+  "hostedVerification": "pending publication"
+}

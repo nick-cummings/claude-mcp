@@ -5,7 +5,7 @@ export type CredentialCandidate = {
 
 export type CredentialState = 'ready' | 'needs_attention' | 'missing';
 
-/** Safe to return to the signed-in account page. Never includes a secret. */
+/** Safe to return to the connection settings page. Never includes a secret. */
 export type CredentialStatus = {
   configured: boolean;
   status: CredentialState;
@@ -13,6 +13,7 @@ export type CredentialStatus = {
   workspaceId?: string;
   updatedAt?: string;
   validatedAt?: string;
+  lastUsedAt?: string;
 };
 
 export type EncryptedCredential = {
@@ -32,6 +33,7 @@ export type CredentialRecord = {
   createdAt: Date;
   updatedAt: Date;
   validatedAt: Date | null;
+  lastUsedAt: Date | null;
 };
 
 export type StoredCredential = CredentialCandidate & { version: string };
@@ -41,6 +43,9 @@ export interface CredentialRepository {
   compareAndSet(record: CredentialRecord, expectedVersion: string | null): Promise<boolean>;
   remove(ownerId: string): Promise<void>;
   markNeedsAttention(ownerId: string, version: string): Promise<void>;
+  /** A metadata check does not count as user activity. Both writes are revision guarded. */
+  recordValidation(ownerId: string, version: string, at: Date): Promise<boolean>;
+  recordSuccess(ownerId: string, version: string, at: Date): Promise<boolean>;
 }
 
 export type CredentialValidator = (candidate: CredentialCandidate) => Promise<void>;

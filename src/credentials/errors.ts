@@ -7,8 +7,8 @@ export type CredentialErrorCode =
   | 'CREDENTIAL_CHANGED';
 
 const messages: Record<CredentialErrorCode, string> = {
-  CLAUDE_KEY_REQUIRED: 'Add your Claude API key on the account page before using Claude.',
-  CLAUDE_KEY_NEEDS_ATTENTION: 'Anthropic rejected your saved key. Replace it on the account page.',
+  CLAUDE_KEY_REQUIRED: 'Add your Claude API key in connection settings before using Claude.',
+  CLAUDE_KEY_NEEDS_ATTENTION: 'Anthropic rejected your saved key. Replace it in connection settings.',
   CLAUDE_KEY_FORMAT_INVALID: 'Enter a non-empty API key without spaces or control characters.',
   CLAUDE_WORKSPACE_FORMAT_INVALID: 'Enter a workspace ID without spaces or control characters, or leave it blank.',
   CREDENTIAL_STORAGE_UNAVAILABLE: 'Saved credentials are temporarily unavailable. Please retry or contact the service operator.',

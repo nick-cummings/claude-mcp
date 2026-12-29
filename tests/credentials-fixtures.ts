@@ -21,13 +21,28 @@ export class MemoryCredentialRepository implements CredentialRepository {
     const now = new Date();
     this.records.set(ownerId, {
       ownerId, version: randomUUID(), status: 'missing', encrypted: null, displaySuffix: null,
-      workspaceId: null, createdAt: this.records.get(ownerId)?.createdAt ?? now, updatedAt: now, validatedAt: null,
+      workspaceId: null, createdAt: this.records.get(ownerId)?.createdAt ?? now, updatedAt: now, validatedAt: null, lastUsedAt: null,
     });
   }
 
   async markNeedsAttention(ownerId: string, version: string) {
     const record = this.records.get(ownerId);
     if (record?.version === version && record.status === 'ready') record.status = 'needs_attention';
+  }
+
+  async recordValidation(ownerId: string, version: string, at: Date) {
+    const record = this.records.get(ownerId);
+    if (record?.version !== version || record.status !== 'ready') return false;
+    record.validatedAt = new Date(Math.max(record.validatedAt?.getTime() ?? 0, at.getTime()));
+    return true;
+  }
+
+  async recordSuccess(ownerId: string, version: string, at: Date) {
+    const record = this.records.get(ownerId);
+    if (record?.version !== version || record.status !== 'ready') return false;
+    record.validatedAt = new Date(Math.max(record.validatedAt?.getTime() ?? 0, at.getTime()));
+    record.lastUsedAt = new Date(Math.max(record.lastUsedAt?.getTime() ?? 0, at.getTime()));
+    return true;
   }
 }
 

@@ -1,5 +1,11 @@
 # M1: required user keys, OAuth connection, and text collaboration
 
+> Historical M1 design. The active implementation replaces user accounts and
+> passwords with connection-only OAuth. See [M2 connection relay](M2-CONNECTION-RELAY.md)
+> and the current [README](../README.md). Do not follow M1 sign-up or secret setup
+> instructions for a new M2 deployment. Existing legacy tables are left untouched.
+
+
 Updated December 28, 2026.
 
 ## Scope and current status

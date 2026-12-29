@@ -3,10 +3,10 @@ import type { Pool, QueryResultRow } from 'pg';
 import { CredentialError } from './errors.js';
 import type { CredentialRecord, CredentialRepository, CredentialState } from './types.js';
 
-/** Run after Better Auth's migrations; the owner is its stable internal user ID. */
+/** Additive connection-owned storage. Legacy account tables are left untouched. */
 export const CREDENTIALS_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS claude_credentials (
-  owner_id TEXT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS relay_credentials (
+  owner_id TEXT PRIMARY KEY REFERENCES relay_connections(id) ON DELETE CASCADE,
   credential_version UUID NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('ready', 'needs_attention', 'missing')),
   encryption_key_id TEXT,
@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS claude_credentials (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   validated_at TIMESTAMPTZ,
+  last_used_at TIMESTAMPTZ,
   CHECK (
     (status = 'missing' AND encryption_key_id IS NULL AND ciphertext IS NULL AND iv IS NULL AND auth_tag IS NULL AND display_suffix IS NULL AND workspace_id IS NULL AND validated_at IS NULL)
     OR
@@ -39,6 +40,7 @@ interface Row extends QueryResultRow {
   created_at: Date;
   updated_at: Date;
   validated_at: Date | null;
+  last_used_at: Date | null;
 }
 
 export class PostgresCredentialRepository implements CredentialRepository {
@@ -48,7 +50,7 @@ export class PostgresCredentialRepository implements CredentialRepository {
 
   async get(ownerId: string): Promise<CredentialRecord | null> {
     try {
-      const result = await this.#database.query<Row>('SELECT * FROM claude_credentials WHERE owner_id = $1', [ownerId]);
+      const result = await this.#database.query<Row>('SELECT * FROM relay_credentials WHERE owner_id = $1', [ownerId]);
       const row = result.rows[0];
       if (!row) return null;
       return {
@@ -57,7 +59,7 @@ export class PostgresCredentialRepository implements CredentialRepository {
           keyId: row.encryption_key_id!, ciphertext: row.ciphertext!, iv: row.iv!, tag: row.auth_tag!,
         },
         displaySuffix: row.display_suffix, workspaceId: row.workspace_id,
-        createdAt: row.created_at, updatedAt: row.updated_at, validatedAt: row.validated_at,
+        createdAt: row.created_at, updatedAt: row.updated_at, validatedAt: row.validated_at, lastUsedAt: row.last_used_at,
       };
     } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
   }
@@ -66,18 +68,21 @@ export class PostgresCredentialRepository implements CredentialRepository {
     try {
       const encrypted = record.encrypted;
       const result = await this.#database.query(`
-        INSERT INTO claude_credentials
-          (owner_id, credential_version, status, encryption_key_id, ciphertext, iv, auth_tag, display_suffix, workspace_id, created_at, updated_at, validated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        WITH active_owner AS (
+          SELECT id FROM relay_connections WHERE id = $1 AND revoked_at IS NULL FOR UPDATE
+        )
+        INSERT INTO relay_credentials
+          (owner_id, credential_version, status, encryption_key_id, ciphertext, iv, auth_tag, display_suffix, workspace_id, created_at, updated_at, validated_at, last_used_at)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 FROM active_owner WHERE true
         ON CONFLICT (owner_id) DO UPDATE SET
           credential_version = EXCLUDED.credential_version, status = EXCLUDED.status,
           encryption_key_id = EXCLUDED.encryption_key_id, ciphertext = EXCLUDED.ciphertext,
           iv = EXCLUDED.iv, auth_tag = EXCLUDED.auth_tag, display_suffix = EXCLUDED.display_suffix,
-          workspace_id = EXCLUDED.workspace_id, updated_at = EXCLUDED.updated_at, validated_at = EXCLUDED.validated_at
-        WHERE claude_credentials.credential_version = $13
+          workspace_id = EXCLUDED.workspace_id, updated_at = EXCLUDED.updated_at, validated_at = EXCLUDED.validated_at, last_used_at = EXCLUDED.last_used_at
+        WHERE relay_credentials.credential_version = $14
         RETURNING owner_id`, [record.ownerId, record.version, record.status,
         encrypted?.keyId ?? null, encrypted?.ciphertext ?? null, encrypted?.iv ?? null, encrypted?.tag ?? null,
-        record.displaySuffix, record.workspaceId, record.createdAt, record.updatedAt, record.validatedAt, expectedVersion]);
+        record.displaySuffix, record.workspaceId, record.createdAt, record.updatedAt, record.validatedAt, record.lastUsedAt, expectedVersion]);
       return result.rowCount === 1;
     } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
   }
@@ -87,19 +92,42 @@ export class PostgresCredentialRepository implements CredentialRepository {
       // Keep only a non-secret revision so a save already being validated cannot
       // resurrect the deleted key. Active ciphertext is removed in this transaction.
       await this.#database.query(`
-        INSERT INTO claude_credentials (owner_id, credential_version, status)
+        INSERT INTO relay_credentials (owner_id, credential_version, status)
         VALUES ($1, $2, 'missing')
         ON CONFLICT (owner_id) DO UPDATE SET
           credential_version = EXCLUDED.credential_version, status = 'missing',
           encryption_key_id = NULL, ciphertext = NULL, iv = NULL, auth_tag = NULL,
-          display_suffix = NULL, workspace_id = NULL, validated_at = NULL, updated_at = now()`, [ownerId, randomUUID()]);
+          display_suffix = NULL, workspace_id = NULL, validated_at = NULL, last_used_at = NULL, updated_at = now()`, [ownerId, randomUUID()]);
     } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
   }
 
   async markNeedsAttention(ownerId: string, version: string): Promise<void> {
     try {
-      await this.#database.query(`UPDATE claude_credentials SET status = 'needs_attention', updated_at = now()
+      await this.#database.query(`UPDATE relay_credentials SET status = 'needs_attention', updated_at = now()
         WHERE owner_id = $1 AND credential_version = $2 AND status = 'ready'`, [ownerId, version]);
+    } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
+  }
+
+  async recordValidation(ownerId: string, version: string, at: Date): Promise<boolean> {
+    try {
+      const result = await this.#database.query(`UPDATE relay_credentials
+        SET validated_at = GREATEST(validated_at, $3::timestamptz)
+        WHERE owner_id = $1 AND credential_version = $2 AND status = 'ready'
+        RETURNING owner_id`, [ownerId, version, at]);
+      return result.rowCount === 1;
+    } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
+  }
+
+  async recordSuccess(ownerId: string, version: string, at: Date): Promise<boolean> {
+    try {
+      // A slow success must never resurrect a deleted/replaced key or heal a
+      // later 401 for this revision. Only a validated replacement resets status.
+      const result = await this.#database.query(`UPDATE relay_credentials
+        SET validated_at = GREATEST(validated_at, $3::timestamptz),
+            last_used_at = GREATEST(last_used_at, $3::timestamptz)
+        WHERE owner_id = $1 AND credential_version = $2 AND status = 'ready'
+        RETURNING owner_id`, [ownerId, version, at]);
+      return result.rowCount === 1;
     } catch { throw new CredentialError('CREDENTIAL_STORAGE_UNAVAILABLE'); }
   }
 }

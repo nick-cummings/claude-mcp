@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { CredentialCipher, CredentialVault, normalizeCredential } from '../src/credentials/index.js';
+import { CredentialCipher, CredentialVault, normalizeCredential, type CredentialCandidate } from '../src/credentials/index.js';
 import { ProviderError } from '../src/claude/provider.js';
 import { deferred, ENCRYPTION_KEY, KEY_A, KEY_B, vaultFixture } from './credentials-fixtures.js';
 
@@ -63,7 +63,7 @@ describe('credential encryption', () => {
 
 describe('credential lifecycle and isolation', () => {
   it('validates before persistence, returns masked status, and reloads from durable repository state', async () => {
-    const validate = vi.fn(async () => {});
+    const validate = vi.fn(async (_candidate: CredentialCandidate) => {});
     const { vault, repository, cipher } = vaultFixture(validate);
     expect(await vault.hasUsableKey('A')).toBe(false);
     const result = await vault.save('A', { apiKey: `  ${KEY_A}\n`, workspaceId: 'workspace-A' });
@@ -207,5 +207,189 @@ describe('credential lifecycle and isolation', () => {
     record.validatedAt = record.createdAt;
     expect(await vault.hasUsableKey('A')).toBe(true);
     expect(await vault.withCredential('A', async credential => credential.apiKey)).toBe(KEY_A);
+  });
+});
+
+describe('lazy key validation and connection activity', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  function clockFixture() {
+    let time = Date.parse('2026-12-29T12:00:00Z');
+    const now = () => new Date(time);
+    const validate = vi.fn(async (_candidate: CredentialCandidate) => {});
+    const { repository, cipher } = vaultFixture();
+    const vault = new CredentialVault({ repository, cipher, validate, now });
+    return { repository, cipher, vault, validate, now, advance: (milliseconds: number) => { time += milliseconds; } };
+  }
+
+  it('reuses recent successful usage as validation and makes status reads passive', async () => {
+    const { vault, repository, validate, advance, now } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
+    advance(DAY - 1);
+    await vault.withCredential('A', async () => 'reply');
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(await vault.status('A')).toMatchObject({ validatedAt: now().toISOString(), lastUsedAt: now().toISOString() });
+    const beforeRead = await repository.get('A');
+    advance(DAY - 1);
+    expect(await vault.hasUsableKey('A')).toBe(true);
+    await vault.status('A');
+    expect(await repository.get('A')).toEqual(beforeRead);
+    await vault.withCredential('A', async () => 'another reply');
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('performs a metadata validation on next use after the interval, not in the background', async () => {
+    const { vault, repository, validate, advance, now } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    advance(DAY);
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(await vault.status('A')).toMatchObject({ configured: true, status: 'ready' });
+    expect(validate).toHaveBeenCalledTimes(1);
+    const order: string[] = [];
+    validate.mockImplementationOnce(async () => { order.push('validate'); });
+    await vault.withCredential('A', async () => { order.push('operation'); });
+    expect(order).toEqual(['validate', 'operation']);
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect((await repository.get('A'))!.validatedAt).toEqual(now());
+  });
+
+  it('lets the operator configure the revalidation interval without expiring connections', async () => {
+    const { repository, cipher, validate, now, advance } = clockFixture();
+    const vault = new CredentialVault({ repository, cipher, validate, now, validationIntervalMs: 1000 });
+    await vault.save('A', { apiKey: KEY_A });
+    advance(999);
+    await vault.withCredential('A', async () => 'reply');
+    expect(validate).toHaveBeenCalledTimes(1);
+    advance(1000);
+    await vault.withCredential('A', async () => 'reply');
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(await vault.hasUsableKey('A')).toBe(true);
+    for (const validationIntervalMs of [-1, Infinity, NaN]) {
+      expect(() => new CredentialVault({ repository, cipher, validate, validationIntervalMs })).toThrow('nonnegative number');
+    }
+  });
+
+  it('supports explicit validation before every use without disabling the connection', async () => {
+    const { repository, cipher, validate, now } = clockFixture();
+    const vault = new CredentialVault({ repository, cipher, validate, now, validationIntervalMs: 0 });
+    await vault.save('A', { apiKey: KEY_A });
+    await vault.withCredential('A', async () => 'first');
+    await vault.withCredential('A', async () => 'second');
+    expect(validate).toHaveBeenCalledTimes(3);
+    expect(await vault.hasUsableKey('A')).toBe(true);
+  });
+
+  it('shares one stale-key validation between simultaneous uses of the same revision', async () => {
+    const { vault, validate, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    advance(DAY);
+    const started = deferred(), gate = deferred();
+    validate.mockImplementationOnce(async () => { started.resolve(); await gate.promise; });
+    const first = vault.withCredential('A', async () => 'first');
+    await started.promise;
+    const second = vault.withCredential('A', async () => 'second');
+    await Promise.resolve();
+    gate.resolve();
+    expect(await Promise.all([first, second])).toEqual(['first', 'second']);
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not mix validation flights from different connection owners', async () => {
+    const { vault, validate, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    await vault.save('B', { apiKey: KEY_B });
+    advance(DAY);
+    const gate = deferred(), started = deferred();
+    validate.mockImplementation(async candidate => { if (candidate.apiKey === KEY_A) { started.resolve(); await gate.promise; } });
+    const a = vault.withCredential('A', async () => 'A');
+    await started.promise;
+    expect(await vault.withCredential('B', async () => 'B')).toBe('B');
+    gate.resolve();
+    expect(await a).toBe('A');
+    expect(validate).toHaveBeenCalledTimes(4);
+  });
+
+  it('marks a key rejected during lazy validation and never dispatches the user operation', async () => {
+    const { vault, repository, validate, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    advance(DAY);
+    validate.mockRejectedValueOnce(new ProviderError('CLAUDE_KEY_INVALID'));
+    const operation = vi.fn(async () => 'unreachable');
+    await expect(vault.withCredential('A', operation)).rejects.toMatchObject({ code: 'CLAUDE_KEY_INVALID' });
+    expect(operation).not.toHaveBeenCalled();
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
+    expect(await vault.status('A')).toMatchObject({ status: 'needs_attention' });
+    await expect(vault.withCredential('A', operation)).rejects.toMatchObject({ code: 'CLAUDE_KEY_NEEDS_ATTENTION' });
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['CLAUDE_RATE_LIMITED', 'CLAUDE_BILLING_ERROR', 'CLAUDE_PERMISSION_DENIED', 'CLAUDE_NETWORK_ERROR', 'CLAUDE_UNAVAILABLE'] as const)(
+    'keeps a stale key for retry after %s without recording false validation or usage', async code => {
+      const { vault, repository, validate, advance } = clockFixture();
+      await vault.save('A', { apiKey: KEY_A });
+      const before = await repository.get('A');
+      advance(DAY);
+      validate.mockRejectedValueOnce(new ProviderError(code));
+      const operation = vi.fn(async () => 'reply');
+      await expect(vault.withCredential('A', operation)).rejects.toMatchObject({ code });
+      expect(await repository.get('A')).toEqual(before);
+      expect(operation).not.toHaveBeenCalled();
+      await expect(vault.withCredential('A', operation)).resolves.toBe('reply');
+      expect(validate).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(['replace', 'delete'] as const)('does not dispatch stale work after a concurrent %s during validation', async action => {
+    const { vault, validate, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    advance(DAY);
+    const started = deferred(), gate = deferred();
+    validate.mockImplementationOnce(async () => { started.resolve(); await gate.promise; });
+    const operation = vi.fn(async () => 'unreachable');
+    const work = vault.withCredential('A', operation);
+    await started.promise;
+    if (action === 'replace') await vault.save('A', { apiKey: KEY_B });
+    else await vault.delete('A');
+    gate.resolve();
+    await expect(work).rejects.toMatchObject({ code: 'CREDENTIAL_CHANGED' });
+    expect(operation).not.toHaveBeenCalled();
+    expect(await vault.status('A')).toMatchObject({ status: action === 'replace' ? 'ready' : 'missing' });
+  });
+
+  it('does not let a stale validation rejection invalidate a newly saved revision', async () => {
+    const { vault, validate, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    advance(DAY);
+    const started = deferred(), gate = deferred();
+    validate.mockImplementationOnce(async () => { started.resolve(); await gate.promise; throw new ProviderError('CLAUDE_KEY_INVALID'); });
+    const work = vault.withCredential('A', async () => 'unreachable');
+    await started.promise;
+    await vault.save('A', { apiKey: KEY_B });
+    gate.resolve();
+    await expect(work).rejects.toMatchObject({ code: 'CLAUDE_KEY_INVALID' });
+    expect(await vault.withCredential('A', async credential => credential.apiKey)).toBe(KEY_B);
+  });
+
+  it('does not let a delayed successful call heal a rejected revision or record activity for its replacement', async () => {
+    const { vault, repository, advance } = clockFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    const started = deferred(), gate = deferred();
+    const pending = vault.withCredential('A', async () => { started.resolve(); await gate.promise; return 'answer'; });
+    await started.promise;
+    await expect(vault.withCredential('A', async () => { throw new ProviderError('CLAUDE_KEY_INVALID'); })).rejects.toMatchObject({ code: 'CLAUDE_KEY_INVALID' });
+    advance(1000);
+    gate.resolve();
+    expect(await pending).toBe('answer');
+    expect(await vault.status('A')).toMatchObject({ status: 'needs_attention' });
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
+    await vault.save('A', { apiKey: KEY_B });
+    const started2 = deferred(), gate2 = deferred();
+    const pending2 = vault.withCredential('A', async () => { started2.resolve(); await gate2.promise; });
+    await started2.promise;
+    await vault.save('A', { apiKey: KEY_A });
+    gate2.resolve();
+    await pending2;
+    expect((await repository.get('A'))!.lastUsedAt).toBeNull();
   });
 });

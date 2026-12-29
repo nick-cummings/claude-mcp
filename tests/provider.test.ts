@@ -116,7 +116,7 @@ describe('Anthropic credential validation', () => {
   });
 });
 
-describe('per-user Claude calls', () => {
+describe('per-connection Claude calls', () => {
   it('runs simultaneous streaming requests with each owner’s own key and workspace', async () => {
     const { vault } = vaultFixture();
     await Promise.all([vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' }), vault.save('B', { apiKey: KEY_B, workspaceId: 'workspace-B' })]);
@@ -237,4 +237,47 @@ describe('per-user Claude calls', () => {
     expect(await vault.withCredential('A', async key => key.apiKey)).toBe(KEY_A);
     expect(called).toEqual([`Bearer ${KEY_A}`, `Bearer ${KEY_B}`]);
   });
+
+  it('revalidates a stale key through Models before sending a requested message, then skips redundant validation after success', async () => {
+    const { repository, cipher } = vaultFixture();
+    let time = Date.now();
+    const paths: string[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(requestUrl(input));
+      paths.push(url.pathname);
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${KEY_A}`);
+      return url.pathname === '/v1/models' ? models() : messageStream('Synthetic reply');
+    };
+    const vault = new CredentialVault({ repository, cipher, validate: candidate => validateAnthropicCredential(candidate, { fetch }), now: () => new Date(time) });
+    await vault.save('A', { apiKey: KEY_A });
+    time += 24 * 60 * 60 * 1000;
+    const provider = new ClaudeProvider({ vault, fetch });
+    const input = { model: model.id, messages: [{ role: 'user' as const, content: 'Hello' }], maxTokens: 100 };
+    await provider.message('A', input);
+    await provider.message('A', input);
+    expect(paths).toEqual(['/v1/models', '/v1/models', '/v1/messages', '/v1/messages']);
+    expect(await vault.status('A')).toMatchObject({ lastUsedAt: new Date(time).toISOString(), validatedAt: new Date(time).toISOString() });
+  });
+
+  it.each([[401, 'CLAUDE_KEY_INVALID', 'needs_attention'], [429, 'CLAUDE_RATE_LIMITED', 'ready']] as const)(
+    'does not send a requested message after Models responds %i during lazy validation', async (status, code, credentialStatus) => {
+      const { repository, cipher } = vaultFixture();
+      let time = Date.now(), reject = false;
+      const paths: string[] = [];
+      const fetch: typeof globalThis.fetch = async input => {
+        const url = new URL(requestUrl(input));
+        paths.push(url.pathname);
+        return reject ? json({ error: { type: status === 401 ? 'authentication_error' : 'rate_limit_error', message: 'Synthetic rejection.' } }, status) : models();
+      };
+      const vault = new CredentialVault({ repository, cipher, validate: candidate => validateAnthropicCredential(candidate, { fetch }), now: () => new Date(time) });
+      await vault.save('A', { apiKey: KEY_A });
+      time += 24 * 60 * 60 * 1000;
+      reject = true;
+      const provider = new ClaudeProvider({ vault, fetch });
+      await expect(provider.message('A', { model: model.id, messages: [{ role: 'user', content: 'Hello' }], maxTokens: 100 })).rejects.toMatchObject({ code });
+      expect(paths).toEqual(['/v1/models', '/v1/models']);
+      expect(await vault.status('A')).toMatchObject({ status: credentialStatus });
+      expect(await vault.status('A')).not.toHaveProperty('lastUsedAt');
+    },
+  );
 });

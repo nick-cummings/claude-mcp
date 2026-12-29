@@ -1,5 +1,11 @@
 # Connection flow and per-user Claude API keys
 
+> Historical M1 design. The active implementation replaces user accounts and
+> passwords with connection-only OAuth. See [M2 connection relay](M2-CONNECTION-RELAY.md)
+> and the current [README](../README.md). Do not follow M1 sign-up or secret setup
+> instructions for a new M2 deployment. Existing legacy tables are left untouched.
+
+
 **Status: implemented M1 application code, December 28, 2026.** The complete
 local run passed 168 automated tests with no skips, plus nine real Chromium
 account-flow checks. Tests use a real PostgreSQL database and synthetic provider

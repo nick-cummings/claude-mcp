@@ -1,20 +1,18 @@
-import { betterAuth } from 'better-auth';
-import { APIError, createAuthEndpoint } from 'better-auth/api';
-import { createAuthClient } from 'better-auth/client';
-import { createDpopReplayStore } from 'better-auth/oauth2';
-import { jwt } from 'better-auth/plugins';
-import {
-  createResourceServerChallenge,
-  getOAuthProviderApi,
-  oauthProvider,
-  verifyOAuthQueryParams,
-} from '@better-auth/oauth-provider';
-import { oauthProviderResourceClient } from '@better-auth/oauth-provider/resource-client';
+import express from 'express';
 import type { Pool } from 'pg';
-import { z } from 'zod';
+import type { OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import { authorizationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
+import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
+import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
+import { revocationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/revoke.js';
+import { InvalidTokenError, InsufficientScopeError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { RelayAuthStore, PENDING_TTL_SECONDS } from './store.js';
+export { RELAY_AUTH_SCHEMA_SQL, MANAGEMENT_TTL_SECONDS, PENDING_TTL_SECONDS } from './store.js';
 
 export const CLAUDE_SCOPE = 'claude:interact';
-export const AUTH_SCOPES = ['openid', 'profile', 'offline_access', CLAUDE_SCOPE] as const;
+export const AUTH_SCOPES = [CLAUDE_SCOPE, 'offline_access'] as const;
+export const ENROLLMENT_COOKIE = 'claude_mcp_enrollment';
+export const MANAGEMENT_COOKIE = 'claude_mcp_management';
 
 /** All OAuth identifiers come from one configured origin, never Host headers. */
 export function authUrls(origin: string) {
@@ -24,173 +22,92 @@ export function authUrls(origin: string) {
     (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
   ) throw new Error('The auth origin must be HTTPS, or HTTP on loopback for development.');
   return {
-    origin: url.origin,
-    issuer: `${url.origin}/api/auth`,
-    resource: `${url.origin}/claude/mcp`,
+    origin: url.origin, issuer: `${url.origin}/api/auth`, resource: `${url.origin}/claude/mcp`,
     resourceMetadata: `${url.origin}/.well-known/oauth-protected-resource/claude/mcp`,
     authorizationMetadata: `${url.origin}/.well-known/oauth-authorization-server/api/auth`,
+    authorize: `${url.origin}/api/auth/oauth2/authorize`, token: `${url.origin}/api/auth/oauth2/token`,
+    register: `${url.origin}/api/auth/oauth2/register`, revoke: `${url.origin}/api/auth/oauth2/revoke`,
   };
 }
 
 export type CreateAuthOptions = {
-  database: Pool;
-  origin: string;
-  secret: string;
-  /** Checks durable credential status only; never validates by making inference calls. */
-  hasUsableKey: (userId: string) => Promise<boolean>;
+  database: Pool; origin: string;
+  /** Compatibility injection; code exchange checks key status in its transaction. */
+  hasUsableKey?: (connectionId: string) => Promise<boolean>;
 };
-
-function keyRequired() {
-  return new APIError('FORBIDDEN', {
-    error: 'access_denied',
-    code: 'CLAUDE_API_KEY_REQUIRED',
-    error_description: 'Save an Anthropic API key on the account page before connecting Claude.',
-  });
-}
 
 export function createAuth(options: CreateAuthOptions) {
   const urls = authUrls(options.origin);
-  if (options.secret.length < 32) throw new Error('The auth secret must contain at least 32 characters.');
-  const requireKey = async (userId: string | undefined) => {
-    if (!userId || !(await options.hasUsableKey(userId))) throw keyRequired();
-  };
-
-  const provider = oauthProvider({
-    loginPage: '/sign-in',
-    consentPage: '/consent',
-    scopes: [...AUTH_SCOPES],
-    grantTypes: ['authorization_code', 'refresh_token'],
-    allowDynamicClientRegistration: true,
-    allowUnauthenticatedClientRegistration: true,
-    clientRegistrationDefaultApplicationType: 'infer',
-    clientRegistrationDefaultScopes: [...AUTH_SCOPES],
-    clientRegistrationDefaultResources: [urls.resource],
-    resources: [{ identifier: urls.resource, allowedScopes: [...AUTH_SCOPES] }],
-    postLogin: {
-      page: '/account/claude-key',
-      shouldRedirect: async ({ user }) => !(await options.hasUsableKey(user.id)),
-      // Consent can resume a previously cleared step. Recheck the key even if
-      // it was removed in another tab before that signed consent is submitted.
-      consentReferenceId: async ({ user }) => {
-        await requireKey(user?.id);
-        return undefined;
-      },
+  const store = new RelayAuthStore(options.database, urls.resource, urls.issuer, AUTH_SCOPES);
+  const provider: OAuthServerProvider = {
+    clientsStore: store,
+    async authorize(client, params, res) {
+      const pending = await store.startEnrollment(client, params);
+      res.cookie(ENROLLMENT_COOKIE, pending.browserToken, {
+        httpOnly: true, secure: urls.origin.startsWith('https:'), sameSite: 'lax', path: '/', maxAge: PENDING_TTL_SECONDS * 1000,
+      });
+      // Browser navigation always receives an HTTP redirect, regardless of
+      // Accept or Fetch Metadata headers. No JSON redirect envelope is used.
+      res.redirect(302, `/connect?request=${encodeURIComponent(pending.requestId)}`);
     },
-    // Close the gap between issuing a code and exchanging it. Existing grants
-    // may still refresh so account status and key repair stay available after
-    // key deletion; every Claude request separately requires its owner's key.
-    // Credentials remain outside token claims, including masked identifiers.
-    extensions: [{ claims: { accessToken: async ({ user, grantType }) => {
-      if (grantType === 'authorization_code') await requireKey(user?.id);
-      return {};
-    } } }],
-  });
-
-  return betterAuth({
-    appName: 'Claude MCP',
-    baseURL: urls.origin,
-    basePath: '/api/auth',
-    secret: options.secret,
-    database: options.database,
-    trustedOrigins: [urls.origin],
-    emailAndPassword: { enabled: true },
-    account: { accountLinking: { enabled: false } },
-    // Keep the same browser protections in tests and production. Better Auth
-    // otherwise relaxes these checks under NODE_ENV=test.
-    advanced: { disableCSRFCheck: false, disableOriginCheck: false },
-    session: { storeSessionInDatabase: true },
-    rateLimit: { storage: 'database' },
-    // Browser session JWTs are not OAuth grants. Only /oauth2/token issues
-    // access tokens; the verifier below additionally requires at+jwt + azp.
-    disabledPaths: ['/token'],
-    onAPIError: { errorURL: '/auth/error' },
-    plugins: [
-      jwt({ disableSettingJwtHeader: true }),
-      provider,
-      {
-        id: 'claude-mcp-live-grant',
-        endpoints: {
-          checkClaudeAccessGrant: createAuthEndpoint('/claude-mcp/check-grant', {
-            method: 'POST',
-            metadata: { SERVER_ONLY: true },
-            body: z.object({ token: z.string() }),
-          }, async (ctx) => {
-            // Use the provider's documented in-process API, which checks
-            // client/resource status and the session when the grant has one.
-            // The outer resource verifier separately validates DPoP and JWT
-            // type/audience/scopes before calling this server-only endpoint.
-            const payload = await getOAuthProviderApi(ctx, provider.options)
-              .requireActiveAccessToken(ctx.body.token);
-            if (!payload.sub || !(await ctx.context.internalAdapter.findUserById(payload.sub))) {
-              throw new APIError('UNAUTHORIZED', { error: 'invalid_token', error_description: 'The linked account is no longer available.' });
-            }
-            return { userId: payload.sub };
-          }),
-        },
-      },
-    ],
-  });
+    challengeForAuthorizationCode: (client, code) => store.challengeForAuthorizationCode(client.client_id, code),
+    exchangeAuthorizationCode: (client, code, _verifier, redirectUri, resource) => store.exchangeAuthorizationCode(client.client_id, code, redirectUri, resource),
+    exchangeRefreshToken: (client, token, scopes, resource) => store.exchangeRefreshToken(client.client_id, token, scopes, resource),
+    verifyAccessToken: token => store.verifyAccessToken(token),
+    revokeToken: (client, request) => store.revokeToken(client.client_id, request),
+  };
+  const router = express.Router();
+  const metadata = {
+    issuer: urls.issuer, authorization_endpoint: urls.authorize, token_endpoint: urls.token,
+    registration_endpoint: urls.register, revocation_endpoint: urls.revoke,
+    response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
+    token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'],
+    code_challenge_methods_supported: ['S256'], scopes_supported: [...AUTH_SCOPES],
+    // Our completion includes iss; pinned SDK validation-error callbacks do
+    // not. Do not claim complete RFC 9207 support in discovery metadata.
+    authorization_response_iss_parameter_supported: false,
+  };
+  router.get(['/.well-known/oauth-authorization-server/api/auth', '/.well-known/oauth-authorization-server'], (_req, res) => res.json(metadata));
+  // SDK defaults are process-local IP counters. On a serverless proxy they can
+  // lump unrelated clients together and reset unpredictably between instances.
+  // Operator-managed edge abuse controls belong outside this connection flow.
+  router.use('/api/auth/oauth2/authorize', authorizationHandler({ provider, rateLimit: false }));
+  router.use('/api/auth/oauth2/token', tokenHandler({ provider, rateLimit: false }));
+  router.use('/api/auth/oauth2/register', clientRegistrationHandler({ clientsStore: store, rateLimit: false }));
+  router.use('/api/auth/oauth2/revoke', revocationHandler({ provider, rateLimit: false }));
+  return { urls, store, provider, router, metadata };
 }
 
 export type Auth = ReturnType<typeof createAuth>;
-export type AuthenticatedUser = { userId: string; clientId: string; scopes: string[] };
+export type AuthenticatedConnection = { connectionId: string; clientId: string; scopes: string[] };
+
+class McpAccessError extends Error {
+  readonly headers: Headers;
+  constructor(readonly statusCode: 401 | 403, metadata: string) {
+    super(statusCode === 403 ? 'The connection does not grant the required scope.' : 'Connect Claude MCP with OAuth to use this endpoint.');
+    this.headers = new Headers({ 'WWW-Authenticate': `Bearer resource_metadata="${metadata}", scope="${CLAUDE_SCOPE}"` });
+  }
+}
 
 export function createMcpAccessVerifier(auth: Auth) {
-  const client = createAuthClient({ plugins: [oauthProviderResourceClient(auth)] });
-  return async (request: Request): Promise<AuthenticatedUser> => {
-    const context = await auth.$context;
-    const urls = authUrls(new URL(context.baseURL).origin);
+  return async (request: Request): Promise<AuthenticatedConnection> => {
     try {
-      const payload = await client.verifyAccessTokenRequest(request, {
-        verifyOptions: {
-          issuer: urls.issuer,
-          audience: urls.resource,
-          typ: 'at+jwt',
-          requiredClaims: ['azp', 'sub', 'exp'],
-        },
-        requiredScopes: [CLAUDE_SCOPE],
-        dpop: { replayStore: createDpopReplayStore(context) },
-      });
-      if (typeof payload.sub !== 'string' || typeof payload.azp !== 'string') {
-        throw new APIError('UNAUTHORIZED', { error: 'invalid_token', error_description: 'The token does not identify an authorized user and client.' });
-      }
-      // The library has already parsed and authenticated this header. Extract
-      // its token solely to perform the provider's live-grant check in-process.
-      const token = request.headers.get('authorization')?.trim().split(/\s+/)[1];
-      if (!token) throw new APIError('UNAUTHORIZED', { error: 'invalid_token' });
-      const grant = await auth.api.checkClaudeAccessGrant({ body: { token } });
-      if (grant.userId !== payload.sub) throw new APIError('UNAUTHORIZED', { error: 'invalid_token' });
-      return {
-        userId: payload.sub,
-        clientId: payload.azp,
-        scopes: typeof payload.scope === 'string' ? payload.scope.split(' ').filter(Boolean) : [],
-      };
+      const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.get('authorization') ?? '');
+      if (!match?.[1]) throw new InvalidTokenError('A bearer connection token is required.');
+      const info = await auth.provider.verifyAccessToken(match[1]);
+      if (info.resource?.href !== auth.urls.resource || typeof info.extra?.connectionId !== 'string') throw new InvalidTokenError('The token is not valid for this connection.');
+      if (!info.scopes.includes(CLAUDE_SCOPE)) throw new InsufficientScopeError('The required Claude scope was not granted.');
+      return { connectionId: info.extra.connectionId, clientId: info.clientId, scopes: info.scopes };
     } catch (error) {
-      // Preserve the library challenge on liveness failures as well as on the
-      // initial JWT checks, so the MCP client can rediscover/reconnect.
-      throw createResourceServerChallenge(error, urls.resource, { request }) ?? error;
+      if (error instanceof InvalidTokenError) throw new McpAccessError(401, auth.urls.resourceMetadata);
+      if (error instanceof InsufficientScopeError) throw new McpAccessError(403, auth.urls.resourceMetadata);
+      // Infrastructure failures remain 503 at the MCP boundary.
+      throw error;
     }
   };
 }
 
-/** Public discovery for the protected endpoint; no user session is required. */
 export async function getProtectedResourceMetadata(auth: Auth) {
-  const { baseURL } = await auth.$context;
-  const urls = authUrls(new URL(baseURL).origin);
-  const client = createAuthClient({ plugins: [oauthProviderResourceClient(auth)] });
-  return client.getProtectedResourceMetadata({
-    resource: urls.resource,
-    authorization_servers: [urls.issuer],
-    scopes_supported: [CLAUDE_SCOPE],
-    bearer_methods_supported: ['header'],
-  });
-}
-
-/** Extract only the parameters the OAuth library signed, then verify them. */
-export async function verifySignedOAuthQuery(auth: Auth, url: string): Promise<URLSearchParams | null> {
-  const params = new URL(url).searchParams;
-  const signed = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
-  const query = new URLSearchParams([...params].filter(([name]) => signed.has(name)));
-  const { secret } = await auth.$context;
-  return await verifyOAuthQueryParams(query.toString(), secret) ? query : null;
+  return { resource: auth.urls.resource, authorization_servers: [auth.urls.issuer],
+    scopes_supported: [CLAUDE_SCOPE], bearer_methods_supported: ['header'] };
 }

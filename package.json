@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ChatGPT and Claude collaboration with per-user OAuth and encrypted API keys",
+  "description": "Accountless ChatGPT-to-Claude relay with connection-scoped OAuth and encrypted API keys",
   "engines": {
     "node": "24.x"
   },
@@ -21,9 +21,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.25.0",
-    "@better-auth/oauth-provider": "1.7.32",
     "@modelcontextprotocol/sdk": "1.32.3",
-    "better-auth": "1.7.32",
     "express": "5.3.0",
     "ipaddr.js": "2.5.0",
     "pg": "8.23.1",

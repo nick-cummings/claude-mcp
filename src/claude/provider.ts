@@ -19,8 +19,8 @@ export type ProviderErrorCode =
   | 'MAX_TOKENS_REQUIRED';
 
 const messages: Record<ProviderErrorCode, string> = {
-  CLAUDE_KEY_INVALID: 'Anthropic rejected the API key. Check whether it was revoked or expired, then replace it on the account page.',
-  CLAUDE_WORKSPACE_REQUIRED: 'This key requires a workspace. Add the Anthropic workspace ID on the account page.',
+  CLAUDE_KEY_INVALID: 'Anthropic rejected the API key. Check whether it was revoked or expired, then replace it in connection settings.',
+  CLAUDE_WORKSPACE_REQUIRED: 'This key requires a workspace. Add the Anthropic workspace ID in connection settings.',
   CLAUDE_WORKSPACE_INVALID: 'Anthropic could not use the selected workspace. Check its ID and the key owner’s access.',
   CLAUDE_PERMISSION_DENIED: 'Anthropic denied this operation. Check the key owner’s organization, workspace, and model permissions.',
   CLAUDE_BILLING_ERROR: 'Anthropic reports a billing or spending-limit issue. Check your Claude Console billing settings.',
@@ -96,7 +96,7 @@ function createClient(credential: CredentialCandidate, transport: ProviderTransp
     webhookKey: null,
     logLevel: 'off',
     openTelemetry: false,
-    // The transport's final headers are explicit per user. In particular,
+    // The transport's final headers are explicit per connection. In particular,
     // ANTHROPIC_CUSTOM_HEADERS must not override the saved credential/workspace.
     fetch: async (input, init) => {
       const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;

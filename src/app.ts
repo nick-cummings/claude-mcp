@@ -4,7 +4,6 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createProbeServer } from './probe.js';
 import { fixtureNames, getFixture } from './fixtures.js';
 import type { Downloader } from './download.js';
-import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import { authUrls, createMcpAccessVerifier, getProtectedResourceMetadata } from './auth/index.js';
 import { mountAccountRoutes } from './account/routes.js';
 import { errorPage } from './account/pages.js';
@@ -36,17 +35,14 @@ export function createApp(options: AppOptions = {}) {
   const publicMode = options.publicMode === true;
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
-  app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase: options.claude ? 'M1' : 'M0', description: 'Claude collaboration with per-user credentials and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', account_url: '/account/claude-key', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M1' : 'M0', claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
+  app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase: options.claude ? 'M2' : 'M0', description: 'Claude connection relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M2' : 'M0', claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
 
   if (options.claude) {
     const runtime = options.claude;
     const urls = authUrls(runtime.origin);
-    const authHandler = toNodeHandler(runtime.auth);
-    // Keep the auth handler before any body parser. The library owns OAuth,
-    // sign-in, session cookies, and the public authorization metadata routes.
-    app.all('/api/auth/*splat', authHandler);
-    app.get(['/.well-known/oauth-authorization-server/api/auth', '/.well-known/openid-configuration/api/auth'], authHandler);
+    // SDK endpoint handlers own OAuth validation; no password or user-account routes.
+    app.use(runtime.auth.router);
     app.get(['/.well-known/oauth-protected-resource/claude/mcp', '/.well-known/oauth-protected-resource'], async (_req, res) => {
       res.json(await getProtectedResourceMetadata(runtime.auth));
     });
@@ -56,8 +52,8 @@ export function createApp(options: AppOptions = {}) {
       const origin = req.get('origin');
       if (origin && ![urls.origin, 'https://chatgpt.com', 'https://chat.openai.com'].includes(origin)) { res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' }); return; }
       try {
-        const identity = await verifyAccess(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers: fromNodeHeaders(req.headers) }));
-        res.locals.claudeOwnerId = identity.userId;
+        const identity = await verifyAccess(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers: new Headers(Object.entries(req.headers).flatMap(([name, value]) => value === undefined ? [] : Array.isArray(value) ? value.map(item => [name, item] as [string, string]) : [[name, value] as [string, string]])) }));
+        res.locals.claudeOwnerId = identity.connectionId;
         next();
       } catch (error) {
         // Do not serialize arbitrary SDK exceptions or token values. Preserve
@@ -83,8 +79,8 @@ export function createApp(options: AppOptions = {}) {
     });
     app.all('/claude/mcp', (_req, res) => { res.setHeader('Allow', 'POST'); res.status(405).json({ error: 'METHOD_NOT_ALLOWED' }); });
   } else {
-    app.all('/claude/mcp', (_req, res) => res.status(503).json({ error: 'CLAUDE_SETUP_REQUIRED', message: 'The service operator must configure authentication and secure credential storage before this endpoint can be connected.' }));
-    app.get(['/sign-in', '/consent', '/account/claude-key'], (_req, res) => errorPage(res.status(503), 'Account setup is not available yet', 'The service operator needs to connect the account database and configure secure credential storage. The existing file-test plugin remains available.'));
+    app.all('/claude/mcp', (_req, res) => res.status(503).json({ error: 'CLAUDE_SETUP_REQUIRED', message: 'The service operator must configure connection authorization and secure credential storage before this endpoint can be connected.' }));
+    app.get(['/connect', '/connection', '/account/claude-key'], (_req, res) => errorPage(res.status(503), 'Connection setup is not available yet', 'The service operator needs to configure the database and encrypted key storage. The existing file-test plugin remains available.'));
   }
   app.get('/fixtures/:name', (req, res) => {
     const fixture = getFixture(req.params.name);

@@ -16,19 +16,16 @@ const styles = `
 `;
 
 const clientHelpers = `
-const message = document.querySelector('#message');
-function say(text, success=false){message.textContent=text;message.className=success?'success':'error';}
+const message=document.querySelector('#message');
+function say(text,success=false){message.textContent=text;message.className=success?'success':'error';}
 async function send(path,body,method='POST'){
-  const response=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),redirect:'error'});
-  const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.message||data.error_description||'The request could not be completed. Please try again.');
-  return data;
+ const response=await fetch(path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error'});
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(data.message||'The request could not be completed. Please try again.');
+ return data;
 }
-function follow(data,fallback='/account/claude-key'){
-  if(data&&data.redirect&&typeof data.url==='string'){window.location.assign(data.url);return;}
-  window.location.assign(fallback);
-}
-async function busy(button,work){button.disabled=true;message.textContent='';try{await work();}catch(error){say(error instanceof Error?error.message:'The request could not be completed.');}finally{button.disabled=false;if(typeof showStatus==='function')showStatus();}}
+let pending=false;
+async function busy(button,work){if(pending)return;pending=true;button.disabled=true;message.textContent='';try{await work();}catch(error){say(error instanceof Error?error.message:'The request could not be completed.');}finally{pending=false;button.disabled=false;if(typeof updateButtons==='function')updateButtons();}}
 `;
 
 export function renderPage(res: Response, title: string, body: string, script = ''): void {
@@ -40,53 +37,44 @@ export function renderPage(res: Response, title: string, body: string, script = 
     'Cache-Control': 'no-store',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   });
-  res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Claude MCP</title><style nonce="${nonce}">${styles}</style></head><body><header><a href="/account/claude-key">Claude MCP</a><span>Your Claude account, connected to ChatGPT</span></header><main>${body}<footer>Independent integration. Claude API usage is billed by Anthropic to the account associated with your saved key.</footer></main>${script ? `<script nonce="${nonce}">${clientHelpers}\n${script}</script>` : ''}</body></html>`);
+  res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Claude MCP</title><style nonce="${nonce}">${styles}</style></head><body><header><a href="/connection">Claude MCP</a><span>A direct connection to Claude</span></header><main>${body}<footer>Independent integration. Claude API usage is billed by Anthropic to the account associated with your saved key.</footer></main>${script ? `<script nonce="${nonce}">${clientHelpers}\n${script}</script>` : ''}</body></html>`);
 }
 
-export function signInPage(res: Response, oauthQuery: string | null): void {
-  renderPage(res, 'Sign in', `<div class="eyebrow">Connect your account</div><h1>A direct line to Claude.</h1><p class="intro">Sign in to Claude MCP, then securely add your Anthropic API key. Returning users can reuse their saved key.</p><section class="card"><form id="signin"><div class="field"><label for="email">Email</label><input id="email" type="email" name="email" autocomplete="username" required></div><div class="field"><label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" minlength="8" required></div><p id="message" role="status" aria-live="polite"></p><div class="actions"><button id="login" type="submit">Sign in</button><button id="signup" class="secondary" type="button">Create account</button></div><p class="hint">This is your Claude MCP account. Use a new password when creating it.</p></form></section><p class="small">Your API key is entered on the next page and sent directly to this service over HTTPS. It is never entered in the ChatGPT conversation.</p>`, `
-const oauthQuery=${json(oauthQuery)};
-async function authenticate(button,signup){await busy(button,async()=>{
-  const email=document.querySelector('#email').value.trim();
-  const password=document.querySelector('#password');
-  if(!document.querySelector('#signin').reportValidity())return;
-  const body={email,password:password.value,...(signup?{name:email.split('@')[0]}:{}),...(oauthQuery?{oauth_query:oauthQuery}:{callbackURL:'/account/claude-key'})};
-  try{follow(await send(signup?'/api/auth/sign-up/email':'/api/auth/sign-in/email',body));}finally{password.value='';}
-});}
-document.querySelector('#signin').addEventListener('submit',event=>{event.preventDefault();void authenticate(document.querySelector('#login'),false);});
-document.querySelector('#signup').addEventListener('click',event=>{void authenticate(event.currentTarget,true);});
-`);
+function keyFields(status: CredentialStatus): string {
+ return `<div class="field"><label for="api-key">Anthropic API key</label><input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" required><p class="hint">Use a Developer API key from <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude Console</a>. It goes directly to this service and is never entered in chat.</p></div><div class="field"><label for="workspace">Anthropic workspace ID <span class="small">(optional, when your key requires it)</span></label><input id="workspace" name="workspaceId" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(status.workspaceId ?? '')}"></div>`;
 }
 
-export function keyPage(res: Response, data: { name: string; status: CredentialStatus; oauthQuery: string | null }): void {
-  renderPage(res, 'Your Claude API key', `<div class="eyebrow">${data.oauthQuery ? 'Finish connecting' : 'Account settings'}</div><h1>Your key. Your Claude usage.</h1><p class="intro">Save an Anthropic Developer API key to use Claude from ChatGPT. The service encrypts your key and reuses it for your requests.</p><section class="card"><div class="account"><h2>${escapeHtml(data.name)}</h2><button id="signout" type="button" class="secondary">Sign out</button></div><div id="key-status" class="status" role="status"></div><form id="key-form"><div class="field"><label for="api-key">Claude API key</label><input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" required><p class="hint">Use a Developer API key from <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude Console</a>.</p></div><div class="field"><label for="workspace">Anthropic workspace ID <span class="small">(when required)</span></label><input id="workspace" name="workspaceId" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(data.status.workspaceId ?? '')}"><p class="hint">Organization-scoped keys need a workspace ID. A key scoped to one workspace can leave this blank.</p></div><p id="message" role="status" aria-live="polite"></p><button id="save-key" class="wide" type="submit">Validate and save key</button></form>${data.oauthQuery ? '<div class="actions"><button id="continue" class="secondary wide" type="button">Continue connection with saved key</button></div>' : ''}<hr class="divider"><button id="delete-key" class="danger" type="button">Delete saved key</button><p class="hint">Deleting removes the active stored key and stops new Claude requests. It does not revoke the key at Anthropic or undo requests already in progress.</p></section><div class="notice">Validation checks access through Anthropic’s Models API. It does not generate a billed answer or guarantee available credits for later requests.</div><p class="small">The backend decrypts the key only when it needs to use it. ChatGPT receives a separate connection token. Keys remain saved until you replace or delete them, or Anthropic stops accepting them.</p>`, `
-const oauthQuery=${json(data.oauthQuery)};
-let credential=${json(data.status)};
-function showStatus(){
-  const state=credential.status;
-  document.querySelector('#key-status').textContent=state==='ready'?'Saved key'+(credential.displaySuffix?' ending in '+credential.displaySuffix:'')+' · ready to use':state==='needs_attention'?'Your saved key needs attention. Save a working key to resume Claude requests.':'No Claude API key saved.';
-  document.querySelector('#delete-key').disabled=!credential.configured;
-  const next=document.querySelector('#continue');if(next)next.disabled=state!=='ready';
-}
-async function continueConnection(){follow(await send('/api/auth/oauth2/continue',{postLogin:true,oauth_query:oauthQuery}));}
-document.querySelector('#key-form').addEventListener('submit',event=>{event.preventDefault();void busy(document.querySelector('#save-key'),async()=>{
-  const input=document.querySelector('#api-key');
-  try{const result=await send('/api/account/claude-key',{apiKey:input.value,workspaceId:document.querySelector('#workspace').value},'PUT');credential=result.credential;showStatus();say('Key validated and saved.',true);if(oauthQuery)await continueConnection();}finally{input.value='';}
+export function connectPage(res: Response, data: {
+ requestId: string; csrfToken: string; clientName: string; redirectUri: string; scopes: string[];
+}): void {
+ renderPage(res, 'Connect Claude', `<div class="eyebrow">Connect your key</div><h1>A direct line to Claude.</h1><p class="intro">Enter your Anthropic API key to connect. No account or password to create.</p><section class="card"><h2>Connect ${escapeHtml(data.clientName)}</h2><p class="small">This name is supplied by the application. Your connection will return to:</p><p><code>${escapeHtml(data.redirectUri)}</code></p><p>This application will be able to check connection status, list Claude models, and send your requested prompts using your key. Claude responses may incur charges with Anthropic.</p><form id="key-form"><input type="hidden" name="requestId" value="${escapeHtml(data.requestId)}"><input type="hidden" name="csrfToken" value="${escapeHtml(data.csrfToken)}">${keyFields({configured:false,status:'missing'})}<p id="message" role="status" aria-live="polite"></p><button id="save-key" class="wide" type="submit" disabled>Validate key and connect</button></form><div class="actions"><button id="cancel" class="secondary" type="button">Cancel</button></div></section><div class="notice">Setup checks Anthropic’s Models API. It does not generate a Claude answer or guarantee credits for later requests.</div><p class="small">Your key is encrypted for this connection. ChatGPT receives a separate access token. Prompts and responses are not saved by this relay. Keep this browser session to replace or delete the key in <a href="/connection">connection settings</a>.</p>`, `
+const requestId=${json(data.requestId)},csrfToken=${json(data.csrfToken)};
+const input=document.querySelector('#api-key'),save=document.querySelector('#save-key');
+function updateButtons(){save.disabled=pending||!input.value.trim();document.querySelector('#cancel').disabled=pending;}
+input.addEventListener('input',updateButtons);
+document.querySelector('#key-form').addEventListener('submit',event=>{event.preventDefault();if(!input.value.trim()||pending)return;void busy(save,async()=>{
+ try{const data=await send('/api/connection/enroll',{requestId,csrfToken,apiKey:input.value,workspaceId:document.querySelector('#workspace').value});if(data.redirect&&typeof data.url==='string')window.location.assign(data.url);}finally{input.value='';}
 });});
-document.querySelector('#continue')?.addEventListener('click',event=>{void busy(event.currentTarget,continueConnection);});
-document.querySelector('#delete-key').addEventListener('click',event=>{if(!window.confirm('Delete your saved Claude API key? New Claude requests will stop until you save another key.'))return;void busy(event.currentTarget,async()=>{const result=await send('/api/account/claude-key',{},'DELETE');credential=result.credential;showStatus();say('Saved key deleted.',true);});});
-document.querySelector('#signout').addEventListener('click',event=>{void busy(event.currentTarget,async()=>{await send('/api/auth/sign-out',{});window.location.assign('/sign-in');});});
-showStatus();
+document.querySelector('#cancel').addEventListener('click',event=>{void busy(event.currentTarget,async()=>{const data=await send('/api/connection/cancel',{requestId,csrfToken});if(data.redirect&&typeof data.url==='string')window.location.assign(data.url);});});
+updateButtons();
 `);
 }
 
-export function consentPage(res: Response, data: { clientName: string; callback: string; scope: string; oauthQuery: string }): void {
-  renderPage(res, 'Approve connection', `<div class="eyebrow">Connection permissions</div><h1>Connect Claude to your chat.</h1><p class="intro">Approve this connection to let the application send your requested Claude interactions using your saved API key.</p><section class="card"><h2>Application: ${escapeHtml(data.clientName)}</h2><p class="small">The application supplied this name. The authorization response will go to:</p><p><code>${escapeHtml(data.callback)}</code></p><ul class="scope"><li>Check your connection and saved-key status</li><li>List models available to your Claude account</li><li>Send prompts and receive Claude’s responses</li><li>Keep the connection working through token refresh</li></ul><p class="small">Requested permissions: <code>${escapeHtml(data.scope)}</code></p><p id="message" role="status" aria-live="polite"></p><div class="actions"><button id="approve" type="button">Approve connection</button><button id="deny" type="button" class="secondary">Cancel</button></div></section><p class="small">Your API key stays on the server. Approving allows this application to make Claude requests that may incur usage charges on your Anthropic account.</p>`, `
-const oauthQuery=${json(data.oauthQuery)};
-for(const [id,accept] of [['approve',true],['deny',false]]){document.getElementById(id).addEventListener('click',event=>{void busy(event.currentTarget,async()=>{follow(await send('/api/auth/oauth2/consent',{accept,oauth_query:oauthQuery}));});});}
+export function managementPage(res: Response, data: { status: CredentialStatus; csrfToken: string }): void {
+ renderPage(res, 'Connection settings', `<div class="eyebrow">Connection settings</div><h1>Your connection to Claude.</h1><p class="intro">Replace the encrypted key or delete this connection. There is no profile or password.</p><section class="card"><div id="key-status" class="status" role="status"></div><form id="key-form"><input type="hidden" name="csrfToken" value="${escapeHtml(data.csrfToken)}">${keyFields(data.status)}<p id="message" role="status" aria-live="polite"></p><button id="save-key" class="wide" type="submit" disabled>Validate and replace key</button></form><hr class="divider"><button id="delete-key" class="danger" type="button">Delete connection and key</button><p class="hint">This removes the stored key and revokes this connection’s access. It does not revoke the key at Anthropic or undo a request already in progress.</p></section><p class="small">If this browser session is lost or expires, reconnect from ChatGPT and supply your key again. Removing the plugin in ChatGPT alone may not delete the key stored here. No automatic dormant-connection deletion is enabled.</p>`, `
+let credential=${json(data.status)};const csrfToken=${json(data.csrfToken)};
+const input=document.querySelector('#api-key'),save=document.querySelector('#save-key');
+function showStatus(){document.querySelector('#key-status').textContent=credential.status==='ready'?'Saved key'+(credential.displaySuffix?' ending in '+credential.displaySuffix:'')+' · ready to use':credential.status==='needs_attention'?'Your saved key needs attention. Replace it to resume Claude requests.':'No Anthropic API key saved.';}
+function updateButtons(){save.disabled=pending||!input.value.trim();document.querySelector('#delete-key').disabled=pending;}
+input.addEventListener('input',updateButtons);
+document.querySelector('#key-form').addEventListener('submit',event=>{event.preventDefault();if(!input.value.trim()||pending)return;void busy(save,async()=>{
+ try{const data=await send('/api/connection/key',{csrfToken,apiKey:input.value,workspaceId:document.querySelector('#workspace').value},'PUT');credential=data.credential;showStatus();say('Key validated and replaced.',true);}finally{input.value='';}
+});});
+document.querySelector('#delete-key').addEventListener('click',event=>{if(!window.confirm('Delete this connection and its saved Anthropic key? New requests through this connection will stop.'))return;void busy(event.currentTarget,async()=>{await send('/api/connection',{csrfToken},'DELETE');window.location.assign('/connection?deleted=1');});});
+showStatus();updateButtons();
 `);
 }
 
 export function errorPage(res: Response, title: string, message: string): void {
-  renderPage(res, title, `<div class="eyebrow">Claude MCP</div><h1>${escapeHtml(title)}</h1><section class="card"><p>${escapeHtml(message)}</p><a class="button" href="/account/claude-key">Open account settings</a></section>`);
+ renderPage(res, title, `<div class="eyebrow">Claude MCP</div><h1>${escapeHtml(title)}</h1><section class="card"><p>${escapeHtml(message)}</p></section>`);
 }
