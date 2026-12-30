@@ -70,6 +70,7 @@ inference check.
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry and file receipts |
+| `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `output_name` | Geometry, hashes, optional PNG views and cross-sections. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -162,6 +163,19 @@ the same reply. This requires host access to file and Library tools. The relay
 cannot confirm a save or host a download. If the answer is incomplete or the
 host cannot verify or save it, ChatGPT should explain the issue and omit the
 link. See [file delivery](docs/M3-ATTACHMENTS.md#chatgpt-downloads-m31).
+
+## Inspect an existing model
+
+Use [`inspect_cad`](docs/M11-INSPECTION.md) to measure a binary STL and see
+inside it without calling Claude. Pin the input with `expected_sha256` when
+known. The default includes a three-view PNG. To add a horizontal cut at
+Z = 1 in the file's coordinates, supply `sections: [{ "axis": "z", "position": 1 }]`.
+Omit `units` when unknown. Physical dimensions then remain unverified.
+
+Select `format: "openscad"` only with explicit permission to compile a
+self-contained .scad file in isolation. Inspection never forwards the model
+to Claude. A separate, explicitly requested `ask_claude` review can use
+selected images and measurements.
 
 ## Requested CAD generation
 
@@ -289,6 +303,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M8 requested OpenSCAD generation and validated exports](docs/M8-CAD.md)
 - [M9 long requests and failure recovery](docs/M9-RELIABILITY.md)
 - [M10 previews of generated CAD models](docs/M10-PREVIEWS.md)
+- [M11 inspection and cross-sections of existing models](docs/M11-INSPECTION.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

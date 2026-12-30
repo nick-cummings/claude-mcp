@@ -27,6 +27,7 @@ instructions.
 | M8 | [Requested artifact generation and validation](M8-CAD.md) | Return editable source and validated exports without altering originals. |
 | M9 | [Reliability for long jobs and operational hardening](M9-RELIABILITY.md) | Measure timeouts, propagate cancellation, and avoid repeat inference on transient failures. |
 | M10 | [Optional PNG previews of generated models](M10-PREVIEWS.md) | Show a shifted bore in top view. Match the preview to the delivered STL by SHA-256 within one inference. |
+| M11 | [Standalone CAD inspection and cross-sections](M11-INSPECTION.md) | Reopen a saved STL by digest and expose a blind pocket in an authorized SCAD model with zero inference attempts. |
 
 ## Current architecture
 
@@ -41,7 +42,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
 | `src/claude/` | Model metadata, explicit text history, request-scoped source/image attachments and visible response files |
-| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation and PNG rendering |
+| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, plane sections and PNG rendering |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -71,6 +72,7 @@ not assume a ChatGPT disconnect callback exists.
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and a requested embedded UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry and file receipts |
+| `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `output_name` | Geometry, hashes, optional PNG views and cross-sections. No provider call |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -102,10 +104,18 @@ loop, background queue or second CAD engine.
 same validated mesh. The image supports visual review. Feature dimensions
 and internal clearances still require independent checks.
 
+## Existing models
+
+[M11](M11-INSPECTION.md) inspects a binary STL directly. Compiling a supplied
+SCAD file requires explicit permission and `format: "openscad"`. The caller
+declares units and selects any axis-aligned cuts. Inspection keeps the file
+and results within the request. Sharing selected evidence with Claude
+requires a separate authorized review.
+
 ## Long-running requests
 
 [M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
-one inference attempt per call and timing receipts. Separate job storage
+at most one inference attempt per call and timing receipts. Separate job storage
 remains deferred pending evidence of client or hosting limits in normal use.
 
 ## Later maintenance
@@ -122,9 +132,9 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M10, run the [native PNG and mesh check](M10-PREVIEWS.md#release-check)
-   with the [execution receipt](M9-RELIABILITY.md#evidence-and-release-check)
-   and [CAD delivery checks](M8-CAD.md#delivery-and-acceptance) in the same call.
+5. For M11, run the [native inspection checks](M11-INSPECTION.md#release-check)
+   with existing files. Verify zero inference attempts on each
+   [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

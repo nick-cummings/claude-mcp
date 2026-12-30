@@ -213,7 +213,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     // A client may display only the beginning of the server instructions.
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
-    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'list_claude_models']);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models']);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
@@ -224,6 +224,17 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       capabilities: expect.arrayContaining(['cad_preview']),
       cad: { preview: { ready: true, cube_check: { mesh_sha256: hash(getFixture('cube.stl')!.data), bytes: expect.any(Number) } } },
       tool_requirements: { cad_preview: { tool: generation.name, fields: { preview: ['required', 'best_effort'] } } },
+    } });
+    const inspection = tools.find(t => t.name === 'inspect_cad')!;
+    expect(inspection._meta).toEqual(tool._meta);
+    expect(inspection.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(inspection.inputSchema.required).toEqual(['files']);
+    expect(inspection.inputSchema.properties?.files).toMatchObject({ type: 'array', minItems: 1, maxItems: 1 });
+    expect(inspection.inputSchema.properties?.format).toMatchObject({ enum: ['binary_stl', 'openscad'] });
+    expect(status.structuredContent).toMatchObject({ relay: {
+      capabilities: expect.arrayContaining(['cad_inspection', 'openscad_inspection']),
+      cad: { inspection: { ready: true, section_check: { area: 400, loop_count: 1 }, provider_calls: 0 } },
+      tool_requirements: { cad_inspection: { tool: inspection.name, arguments: Object.keys(inspection.inputSchema.properties!) } },
     } });
     expect(generation._meta).toEqual(tool._meta);
     expect(generation.inputSchema.required).toEqual(expect.arrayContaining(['model', 'mode', 'description', 'requirements', 'output_name', 'exports']));
@@ -265,6 +276,208 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
   };
   const cad = (client: Client, args: Record<string, unknown> = {}) =>
     client.callTool({ name: 'generate_cad', arguments: { ...cadArgs, ...args } });
+
+  const inspect = (client: Client, ref: FileReference, options: Record<string, unknown> = {}) =>
+    client.callTool({ name: 'inspect_cad', arguments: { files: [ref], ...options } });
+
+  function readInspection(reply: Awaited<ReturnType<typeof inspect>>) {
+    expect(reply.isError).not.toBe(true);
+    const { content, structuredContent: data } = reply as {
+      content: Array<{ type: string; text?: string; resource?: { uri: string; mimeType: string; blob: string } }>;
+      structuredContent: { artifacts: Array<{ file_name: string; uri: string; mime_type: string; bytes: number; sha256: string }>;
+        sections: Array<{ area: number }>; mesh: { sha256: string } };
+    };
+    expect(JSON.parse(content[0]!.text!)).toEqual(data);
+    expect(data).toMatchObject({ status: 'inspected', execution: { inference_attempts: 0, inference: 'not_sent' } });
+    expect(content).toHaveLength(1 + data.artifacts.length);
+    const images = data.artifacts.map(item => {
+      const matches = content.filter(block => block.resource?.uri === item.uri);
+      expect(matches).toHaveLength(1);
+      const resource = matches[0]!.resource!;
+      expect(resource.mimeType).toBe('image/png');
+      expect(decodeURIComponent(new URL(item.uri).pathname.split('/').at(-1)!)).toBe(item.file_name);
+      const png = Buffer.from(resource.blob, 'base64');
+      expect(png.toString('hex', 0, 8)).toBe('89504e470d0a1a0a');
+      expect(item).toMatchObject({ mime_type: 'image/png', sha256: hash(png), bytes: png.length });
+      return png;
+    });
+    return { data, images };
+  }
+
+  it('inspects pinned native STL bytes with no provider or compiler and shares only a separately selected view', async () => {
+    const a = await linked('inspect-mesh');
+    const client = await connect(a.tokens.access_token);
+    const bytes = getFixture('cube.stl')!.data;
+    const ref = file(bytes, 'trusted-' + randomUUID() + '.stl', 'model/stl');
+    const before = providerRequests.length, start = downloads.length;
+    const worker = vi.spyOn(readiness, 'readyWorker');
+    const render = vi.spyOn(renderer, 'render');
+    try {
+      const r = await inspect(client, ref, {
+        expected_sha256: hash(bytes).toUpperCase(), output_name: 'Part-11', units: 'mm',
+        sections: [{ axis: 'z', position: 1 }, { axis: 'y', position: 7 }],
+      });
+      const { data, images } = readInspection(r);
+      expect(data).toMatchObject({
+        input: { format: 'binary_stl', bytes: bytes.length, sha256: hash(bytes) },
+        mesh: { sha256: hash(bytes), bytes: bytes.length },
+        units: { length: 'mm', source: 'caller' },
+        geometry: { triangle_count: 12, extents: [20, 20, 20], signed_volume: 8000, surface_area: 2400 },
+        preview: { file_name: 'Part-11-views.png', width_px: 1200, mesh_sha256: hash(bytes) },
+        sections: [
+          { file_name: 'Part-11-section-1.png', area: 400, loop_count: 1, axis: 'z', right: 'x', up: 'y', mesh_sha256: hash(bytes) },
+          { file_name: 'Part-11-section-2.png', area: 400, loop_count: 1, axis: 'y', right: 'x', up: 'z', mesh_sha256: hash(bytes) },
+        ],
+        execution: { phase_ms: { sections: expect.any(Number), preview: expect.any(Number) } },
+        sharing: expect.stringMatching(/separate billed ask_claude/),
+      });
+      expect(images).toHaveLength(3);
+      expect(JSON.stringify(r)).not.toContain(ref.download_url);
+      expect(JSON.stringify(r)).not.toContain(ref.file_id);
+      expect(downloads.length).toBe(start + 1);
+      expect(downloads.at(-1)!.maxBytes).toBe(renderer.MAX_MESH_BYTES);
+      expect(worker).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+      expect(providerRequests.length).toBe(before);
+
+      const selected = file(images[1]!, 'selected.png', 'image/png');
+      const response = await ask(client, { files: [selected], context: 'Z=1 mm, mesh ' + data.mesh.sha256 });
+      expect(response.structuredContent).toMatchObject({ attachments: [receipt(selected, images[1]!, 'image')] });
+      const requests = messageRequests(a.key);
+      expect(requests).toHaveLength(1);
+      const sent = JSON.stringify(requests[0]!.body);
+      expect(sent).toContain(images[1]!.toString('base64'));
+      expect(sent).not.toContain(images[0]!.toString('base64'));
+      expect(sent).not.toContain(bytes.toString('base64'));
+      expect(sent).not.toContain(ref.file_name);
+    } finally { worker.mockRestore(); render.mockRestore(); }
+  });
+
+  it('leaves undeclared units unverified and never rescales explicit lengths, areas or volumes', async () => {
+    const a = await linked('inspect-units');
+    const client = await connect(a.tokens.access_token);
+    const ref = file(getFixture('cube.stl')!.data, '20mm.stl', 'model/stl');
+    const before = providerRequests.length;
+    for (const units of [undefined, 'cm', 'in']) {
+      const { data } = readInspection(await inspect(client, ref, { preview: false, units }));
+      expect(data).toMatchObject({
+        units: { length: units ?? 'unspecified', physical_dimensions: units ? 'caller_declared' : 'unverified' },
+        geometry: { bounds: { min: [0, 0, 0], max: [20, 20, 20] }, signed_volume: 8000, surface_area: 2400 },
+        artifacts: [], sections: [],
+      });
+      expect(JSON.stringify(data)).not.toMatch(/_mm|20mm|claude-output:/);
+      expect(data).not.toHaveProperty('preview');
+    }
+    expect(providerRequests.length).toBe(before);
+  });
+
+  it('renders a pinned SCAD only on opt-in and cuts the blind pocket above and below the floor', async () => {
+    const a = await linked('inspect-source');
+    const client = await connect(a.tokens.access_token);
+    const input = Buffer.from('// Δ ' + randomUUID() + '\ndifference(){cube(20);translate([10,10,5])cylinder(d=6,h=22,$fn=48);}');
+    const ref = file(input, 'blind.scad', 'text/plain');
+    const before = providerRequests.length;
+    await readiness.readyWorker();
+    const worker = vi.spyOn(renderer, 'render');
+    try {
+      expect(await inspect(client, ref)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_MESH_INVALID' } });
+      expect(await inspect(client, ref, { format: 'openscad', expected_sha256: 'a'.repeat(64) })).toMatchObject({
+        isError: true, structuredContent: { error: 'CAD_HASH_MISMATCH' },
+      });
+      expect(worker).not.toHaveBeenCalled();
+      const reply = await inspect(client, ref, {
+        expected_sha256: hash(input), format: 'openscad', units: 'mm', preview: false,
+        sections: [{ axis: 'z', position: 1 }, { axis: 'z', position: 6 }],
+      });
+      const { data, images } = readInspection(reply);
+      expect(worker).toHaveBeenCalledOnce();
+      expect(data.mesh.sha256).toBe(hash(await worker.mock.results[0]!.value));
+      expect(data.mesh.sha256).not.toBe(hash(input));
+      expect(data).toMatchObject({ input: { sha256: hash(input), bytes: input.length, format: 'openscad' },
+        sections: [{ loop_count: 1, area: 400 }, { loop_count: 2 }] });
+      expect(data.sections[1]!.area).toBeCloseTo(400 - 24 * 9 * Math.sin(Math.PI / 24), 4);
+      expect(images).toHaveLength(2);
+      expect(images[0]!.equals(images[1]!)).toBe(false);
+      expect(JSON.stringify(reply)).not.toContain(input.toString().split('\n')[0]);
+      expect(providerRequests.length).toBe(before);
+    } finally { worker.mockRestore(); }
+  });
+
+  it('keeps invalid inspection requests local and returns no partial artifacts or private diagnostics', async () => {
+    const a = await linked('inspect-errors');
+    const client = await connect(a.tokens.access_token);
+    const cube = getFixture('cube.stl')!.data;
+    const ref = file(cube, 'cube.stl', 'model/stl');
+    const before = providerRequests.length, start = downloads.length;
+    for (const bad of [
+      { files: [] }, { files: [ref, ref] }, { units: 'feet' }, { expected_sha256: 'bad' },
+      { format: 'openscad' }, { format: 'ascii_stl' }, { output_name: '../x' }, { model: model.id },
+      { sections: [{ axis: 'w', position: 10 }] }, { share_with_claude: true },
+    ]) expect((await inspect(client, ref, bad)).isError).toBe(true);
+    expect(downloads.length).toBe(start);
+    const malformed = Buffer.from(cube);
+    malformed.writeFloatLE(NaN, 96);
+    const privateRef = file(Buffer.from('include <private-fixture.scad>\ncube(2);'), 'unsafe.scad', 'text/plain');
+    const failed = file(cube, 'failed.stl', 'model/stl');
+    files.set(failed.download_url, new Error('private-fixture'));
+    const cases: Array<[FileReference, Record<string, unknown>, string]> = [
+      [ref, { expected_sha256: '0'.repeat(64) }, 'CAD_HASH_MISMATCH'],
+      [ref, { sections: [{ axis: 'y', position: 20 }] }, 'CAD_SECTION_OUT_OF_RANGE'],
+      [ref, { output_name: 'x'.repeat(250) }, 'CAD_FILENAME_INVALID'],
+      [file(malformed, 'broken.stl', 'model/stl'), {}, 'CAD_MESH_INVALID'],
+      [file(cube.subarray(0, -50), 'cut.stl', 'model/stl'), {}, 'CAD_MESH_INVALID'],
+      [file(Buffer.alloc(renderer.MAX_MESH_BYTES + 1), 'big.stl', 'model/stl'), {}, 'FILE_TOO_LARGE'],
+      [privateRef, { format: 'openscad' }, 'CAD_SOURCE_INVALID'],
+      [file(Buffer.from([0xff, 0xfe]), 'bad.scad', 'text/plain'), { format: 'openscad' }, 'CAD_SOURCE_INVALID'],
+      [{ ...ref, download_url: 'https://outside.invalid/input' }, {}, 'HOST_NOT_ALLOWED'],
+      [failed, {}, 'DOWNLOAD_FAILED'],
+    ];
+    for (const [input, args, error] of cases) {
+      const failure = await inspect(client, input, args);
+      expect(failure).toMatchObject({ isError: true, structuredContent: {
+        status: 'failed', error, execution: { inference_attempts: 0, inference: 'not_sent' },
+      } });
+      expect(failure.content).toHaveLength(1);
+      expect(JSON.stringify(failure)).not.toMatch(/private-fixture|signed-url-canary|file-canary|claude-output:/);
+    }
+    expect(providerRequests.length).toBe(before);
+  });
+
+  it('rejects the entire inspection on an ambiguous second cut and recovers the shared CAD slot', async () => {
+    const a = await linked('ambiguous-inspection');
+    const client = await connect(a.tokens.access_token);
+    const input = Buffer.from('difference(){cube(20);translate([10,10,5])cylinder(d=6,h=22,$fn=48);}');
+    const ref = file(input, 'pocket.scad', 'text/plain');
+    const before = providerRequests.length;
+    const failure = await inspect(client, ref, {
+      format: 'openscad', sections: [{ axis: 'z', position: 1 }, { axis: 'z', position: 5 }],
+    });
+    expect(failure).toMatchObject({ isError: true, structuredContent: {
+      status: 'failed', error: 'CAD_SECTION_AMBIGUOUS', execution: { phase: 'sections', inference_attempts: 0 },
+    } });
+    expect(failure.content).toHaveLength(1);
+    expect(JSON.stringify(failure)).not.toMatch(/claude-output:|artifacts|image\/png/);
+    const other = file(getFixture('cube.stl')!.data, 'cube.stl', 'model/stl');
+    readInspection(await inspect(client, other, { preview: false }));
+    expect(providerRequests.length).toBe(before);
+  });
+
+  it('rejects an oversized inspection response without leaking the mesh or a partial preview', async () => {
+    const a = await linked('inspection-size');
+    const client = await connect(a.tokens.access_token);
+    const ref = file(getFixture('cube.stl')!.data, 'cube.stl', 'model/stl');
+    const before = providerRequests.length;
+    const huge = vi.spyOn(previews, 'createPreview').mockResolvedValueOnce(Buffer.alloc(renderer.MAX_MESH_BYTES));
+    try {
+      const reply = await inspect(client, ref, { sections: [{ axis: 'x', position: 2 }] });
+      expect(reply).toMatchObject({ isError: true, structuredContent: {
+        status: 'failed', error: 'CAD_OUTPUT_TOO_LARGE', execution: { inference_attempts: 0 },
+      } });
+      expect(reply.content).toHaveLength(1);
+      expect(JSON.stringify(reply)).not.toContain('claude-output:');
+      expect(providerRequests.length).toBe(before);
+    } finally { huge.mockRestore(); }
+  });
 
   it('aborts a stalled stream at the deadline, reports unknown completion and recovers on a new request', async () => {
     const a = await linked('deadline');
@@ -656,6 +869,12 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     try {
       await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
       expect(await cad(second)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_BUSY' } });
+      const before = downloads.length;
+      const other = file(getFixture('cube.stl')!.data, 'busy.stl', 'model/stl');
+      expect(await inspect(second, other)).toMatchObject({
+        isError: true, structuredContent: { error: 'CAD_BUSY', execution: { inference_attempts: 0 } },
+      });
+      expect(downloads.length).toBe(before);
       unblock(null);
       expect(await started).toMatchObject({ isError: true, structuredContent: { error: 'CAD_WORKER_FAILED' } });
       expect(await cad(second)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_WORKER_FAILED' } });

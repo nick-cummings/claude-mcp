@@ -267,6 +267,27 @@ function webp(bytes: Buffer): boolean {
   badImage(image); return animated;
 }
 
+// Inspection uses exactly the same URL validation, bounded download and
+// sanitized failures as provider attachments. It never builds provider blocks.
+export async function readAttachment(file: FileReference, options: AttachmentOptions, maxBytes: number): Promise<Buffer> {
+  options.signal?.throwIfAborted();
+  let bytes: Buffer;
+  try {
+    validateDownloadUrl(file.download_url, options.publicOrigin);
+    bytes = await (options.downloader ?? downloadFile)(file.download_url, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}), maxBytes,
+    });
+  } catch (error) {
+    const code = error instanceof ProbeError && Object.hasOwn(messages, error.code) ? error.code as AttachmentErrorCode : 'DOWNLOAD_FAILED';
+    throw new AttachmentError(code);
+  }
+  options.signal?.throwIfAborted();
+  if (!Buffer.isBuffer(bytes)) throw new AttachmentError('DOWNLOAD_FAILED');
+  if (bytes.length > maxBytes) throw new AttachmentError('FILE_TOO_LARGE');
+  return bytes;
+}
+
 /** Prepare all inputs before a provider request. No file data or URL is persisted. */
 export async function prepareAttachments(files: FileReference[], options: AttachmentOptions = {}): Promise<{ blocks: AttachmentBlock[]; receipts: AttachmentReceipt[] }> {
   const parsed = fileSchema.array().safeParse(files);
@@ -274,21 +295,7 @@ export async function prepareAttachments(files: FileReference[], options: Attach
   const blocks: AttachmentBlock[] = [], receipts: AttachmentReceipt[] = [];
   let remaining = MAX_BATCH_BYTES;
   for (const [index, file] of parsed.data.entries()) {
-    options.signal?.throwIfAborted();
-    let bytes: Buffer;
-    try {
-      validateDownloadUrl(file.download_url, options.publicOrigin);
-      bytes = await (options.downloader ?? downloadFile)(file.download_url, {
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}), maxBytes: Math.min(MAX_FILE_BYTES, remaining),
-      });
-    } catch (error) {
-      const code = error instanceof ProbeError && Object.hasOwn(messages, error.code) ? error.code as AttachmentErrorCode : 'DOWNLOAD_FAILED';
-      throw new AttachmentError(code);
-    }
-    options.signal?.throwIfAborted();
-    if (!Buffer.isBuffer(bytes)) throw new AttachmentError('DOWNLOAD_FAILED');
-    if (bytes.length > MAX_FILE_BYTES || bytes.length > remaining) throw new AttachmentError('FILE_TOO_LARGE');
+    const bytes = await readAttachment(file, options, Math.min(MAX_FILE_BYTES, remaining));
     remaining -= bytes.length;
     const base = { file_id: file.file_id, file_name: name(file, index), bytes: bytes.length, sha256: sha256(bytes) };
     let media: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | undefined;
