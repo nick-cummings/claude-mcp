@@ -1,0 +1,497 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
+import express from 'express';
+import { Pool } from 'pg';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createApp } from '../src/app.js';
+import { AUTH_SCOPES, authUrls } from '../src/auth/index.js';
+import { ProbeError, type Downloader } from '../src/download.js';
+import { getFixture } from '../src/fixtures.js';
+import { createRuntime, migrateDatabase, type ClaudeRuntime } from '../src/runtime.js';
+import { ENCRYPTION_KEY } from './credentials-fixtures.js';
+
+const model = { id: 'claude-attachments-test', type: 'model', display_name: 'Synthetic attachment model', max_tokens: 77777, max_input_tokens: 200000, lifecycle: 'active' };
+const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect';
+// Published PKCE interoperability vector, never a real credential.
+const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'x-should-retry': 'false' } });
+const requestUrl = (input: Parameters<typeof fetch>[0]) => typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
+function messageStream(text: string, stopReason = 'end_turn') {
+  const events = [
+    { type: 'message_start', message: { id: 'msg-attachments-test', type: 'message', role: 'assistant', content: [], model: model.id, stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 9 } },
+    { type: 'message_stop' },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+type FileReference = { download_url: string; file_id: string; file_name: string; mime_type: string };
+type ProviderRequest = { path: string; key: string; workspaceId: string | null; body: Record<string, unknown> | null };
+type TextBlock = { type: 'text'; text: string };
+type ImageBlock = { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+type ProviderMessage = { role: 'user' | 'assistant'; content: string | Array<TextBlock | ImageBlock> };
+type Tokens = { access_token: string; refresh_token: string };
+type RpcReply = { jsonrpc: '2.0'; id: string | number; result?: { isError?: boolean; structuredContent?: { text?: string } }; error?: { code: number; message: string } };
+
+describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('M3 attachments over authenticated HTTP and PostgreSQL', { timeout: 30_000 }, () => {
+  const schema = `attachments_http_${randomUUID().replaceAll('-', '')}`;
+  const clients: Client[] = [];
+  const credentials = new Map<string, { reply: string; workspaceId?: string; stopReason?: string }>();
+  const providerRequests: ProviderRequest[] = [];
+  const downloads: Array<{ url: string; maxBytes: number; publicOrigin?: string }> = [];
+  const files = new Map<string, Buffer | Error>();
+  const canaries = new Set<string>();
+  let admin: Pool, database: Pool, server: Server, origin: string, runtime: ClaudeRuntime;
+  let app: ReturnType<typeof createApp>;
+
+  const transport: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(requestUrl(input));
+    expect(url.origin).toBe('https://api.anthropic.com');
+    expect(init?.redirect).toBe('error');
+    const headers = new Headers(init?.headers);
+    expect(headers.has('cookie')).toBe(false);
+    const key = headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
+    const workspaceId = headers.get('anthropic-workspace-id');
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+    for (const known of credentials.keys()) expect(JSON.stringify(body)).not.toContain(known);
+    providerRequests.push({ path: url.pathname, key, workspaceId, body });
+    const credential = credentials.get(key);
+    if (!credential) return json({ error: { type: 'authentication_error', message: 'Unknown synthetic credential.' } }, 401);
+    expect(workspaceId).toBe(credential.workspaceId ?? null);
+    if (url.pathname === '/v1/models') return json({ data: [model], has_more: false, first_id: model.id, last_id: model.id });
+    if (url.pathname === `/v1/models/${model.id}`) return json(model);
+    if (url.pathname === '/v1/messages') return messageStream(credential.reply, credential.stopReason);
+    throw new Error('Unexpected synthetic provider endpoint.');
+  };
+  const downloader: Downloader = async (url, options) => {
+    downloads.push({ url, ...options });
+    const value = files.get(url);
+    if (!value) throw new Error('Unexpected synthetic file reference; external downloads are prohibited.');
+    if (value instanceof Error) throw value;
+    return Buffer.from(value);
+  };
+  const localFetch: typeof globalThis.fetch = async (input, init) => {
+    // Every real HTTP operation is restricted to this test's loopback server.
+    expect(new URL(requestUrl(input)).origin).toBe(origin);
+    return globalThis.fetch(input, { ...init, redirect: 'manual' });
+  };
+
+  beforeAll(async () => {
+    admin = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    database = new Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}` });
+    const dispatch = express();
+    dispatch.use((request, response, next) => app(request, response, next));
+    server = dispatch.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Local test server did not start.');
+    origin = `http://127.0.0.1:${address.port}`;
+    runtime = createRuntime({ database, origin, activeKeyId: 'test-v1', encryptionKeys: { 'test-v1': ENCRYPTION_KEY }, fetch: transport });
+    await migrateDatabase(runtime, database);
+    app = createApp({ publicMode: true, publicOrigin: origin, claude: runtime, downloader });
+  });
+  afterEach(async () => { for (const client of clients.splice(0)) await client.close(); });
+  afterAll(async () => {
+    if (server) await new Promise<void>((resolve, reject) => { server.closeAllConnections(); server.close(error => error ? reject(error) : resolve()); });
+    if (database) await database.end();
+    if (admin) { await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await admin.end(); }
+  });
+
+  class Browser {
+    private readonly cookies = new Map<string, string>();
+    async send(path: string, body?: unknown) {
+      const headers = new Headers({ Accept: body === undefined ? 'text/html' : 'application/json', Origin: origin });
+      if (this.cookies.size) headers.set('Cookie', [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+      if (body !== undefined) headers.set('Content-Type', 'application/json');
+      const response = await localFetch(new URL(path, origin), { method: body === undefined ? 'GET' : 'POST', headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      for (const cookie of response.headers.getSetCookie()) {
+        const pair = cookie.split(';')[0] ?? '';
+        const separator = pair.indexOf('=');
+        if (separator > 0) this.cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+      }
+      return response;
+    }
+  }
+
+  async function linked(label: string, workspaceId?: string) {
+    const key = `synthetic-attachment-key-${randomUUID()}`;
+    const reply = `Visible reply for ${label}`;
+    credentials.set(key, { reply, ...(workspaceId ? { workspaceId } : {}) });
+    canaries.add(key); canaries.add(reply);
+    const registration = await localFetch(`${origin}/api/auth/oauth2/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Synthetic attachment HTTP test', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
+    });
+    expect(registration.status).toBe(201);
+    const clientId = (await registration.json() as { client_id: string }).client_id;
+    const browser = new Browser();
+    const authorization = await browser.send(`/api/auth/oauth2/authorize?${new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirectUri, scope: AUTH_SCOPES.join(' '), resource: authUrls(origin).resource, code_challenge: challenge, code_challenge_method: 'S256', state: randomUUID() })}`);
+    expect(authorization.status).toBe(302);
+    const setup = new URL(authorization.headers.get('Location')!, origin);
+    const page = await browser.send(setup.href);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    const input = (name: string) => html.match(new RegExp(`<input[^>]*name="${name}"[^>]*value="([^"]+)"`))?.[1];
+    const requestId = input('requestId') ?? setup.searchParams.get('request');
+    const csrfToken = input('csrfToken');
+    expect(requestId).toBeTruthy(); expect(csrfToken).toBeTruthy();
+    const enrollment = await browser.send('/api/connection/enroll', { requestId, csrfToken, apiKey: key, ...(workspaceId ? { workspaceId } : {}) });
+    expect(enrollment.status).toBe(200);
+    const callback = new URL((await enrollment.json() as { url: string }).url);
+    const code = callback.searchParams.get('code');
+    expect(code).toBeTruthy();
+    const tokenResponse = await localFetch(`${origin}/api/auth/oauth2/token`, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, resource: authUrls(origin).resource, grant_type: 'authorization_code', code: code!, redirect_uri: redirectUri, code_verifier: verifier }),
+    });
+    expect(tokenResponse.status).toBe(200);
+    const tokens = await tokenResponse.json() as Tokens;
+    const identity = await runtime.auth.store.verifyAccessToken(tokens.access_token);
+    return { key, reply, tokens, id: String(identity.extra?.connectionId) };
+  }
+
+  async function connect(token: string) {
+    const client = new Client({ name: 'attachments-http-fixture', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL('/claude/mcp', origin), { fetch: localFetch, requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+    clients.push(client);
+    return client;
+  }
+  function file(bytes: Buffer, fileName: string, mimeType: string): FileReference {
+    const fileId = `file-canary-${randomUUID()}`;
+    const signedCanary = `signed-url-canary-${randomUUID()}`;
+    const downloadUrl = `https://files.oaiusercontent.com/m3/${fileId}?signature=${signedCanary}`;
+    files.set(downloadUrl, bytes);
+    for (const value of [fileId, fileName, downloadUrl, signedCanary]) canaries.add(value);
+    return { download_url: downloadUrl, file_id: fileId, file_name: fileName, mime_type: mimeType };
+  }
+  function messageRequests(key: string) { return providerRequests.filter(request => request.key === key && request.path === '/v1/messages'); }
+  function receipt(reference: FileReference, bytes: Buffer, interpretation: string) {
+    return { file_id: reference.file_id, file_name: reference.file_name, bytes: bytes.length, sha256: hash(bytes), media_type: reference.mime_type, interpretation };
+  }
+  const ask = (client: Client, extra: Record<string, unknown> = {}) => client.callTool({ name: 'ask_claude', arguments: { model: model.id, messages: [{ role: 'user', content: 'Review these synthetic model materials.' }], max_output_tokens: 400, ...extra } });
+  function rpcAsk(id: string | number, prompt: string, maxOutputTokens: number) {
+    canaries.add(prompt);
+    return { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_claude', arguments: { model: model.id, messages: [{ role: 'user', content: prompt }], max_output_tokens: maxOutputTokens } } };
+  }
+  async function rawRpc(token: string, request: unknown) {
+    const response = await localFetch(`${origin}/claude/mcp`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify(request),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    const text = await response.text();
+    return { text, json: JSON.parse(text) as RpcReply | RpcReply[] };
+  }
+
+  it('publishes native file parameters without changing the three-tool surface or unauthenticated access', async () => {
+    const connection = await linked('metadata');
+    const client = await connect(connection.tokens.access_token);
+    const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
+    const tools = (await client.listTools()).tools;
+    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'get_connection_status', 'list_claude_models']);
+    const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
+    expect(tool._meta).toMatchObject({ 'openai/fileParams': ['files'], securitySchemes: [{ type: 'oauth2', scopes: ['claude:interact'] }] });
+    expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['model', 'messages']));
+    expect(tool.inputSchema.required).not.toContain('files');
+    expect(tool.inputSchema.required).not.toContain('output_file');
+    expect(tool.inputSchema.properties?.files).toMatchObject({ type: 'array', minItems: 1, items: { type: 'object', properties: { download_url: { type: 'string' }, file_id: { type: 'string' }, mime_type: { type: 'string' }, file_name: { type: 'string' } } } });
+    expect(tool.inputSchema.properties?.files).not.toHaveProperty('maxItems');
+    expect(tool.inputSchema.properties?.output_file).toMatchObject({ type: 'object', properties: { file_name: { type: 'string' } } });
+    const unauthenticated = await localFetch(`${origin}/claude/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_claude', arguments: { model: model.id, messages: [{ role: 'user', content: 'Unauthenticated' }] } } }) });
+    expect(unauthenticated.status).toBe(401);
+    expect(providerRequests.length).toBe(beforeProvider);
+    expect(downloads.length).toBe(beforeDownloads);
+  });
+
+  it('preserves the text-only request, response fields and published default output allowance', async () => {
+    const connection = await linked('text-only');
+    const client = await connect(connection.tokens.access_token);
+    const prompt = `text-only-prompt-canary-${randomUUID()}`;
+    canaries.add(prompt);
+    const messages = [{ role: 'user', content: 'Earlier request' }, { role: 'assistant', content: 'Earlier visible answer' }, { role: 'user', content: prompt }];
+    const result = await client.callTool({ name: 'ask_claude', arguments: { model: model.id, messages, system: 'Synthetic text-only review instructions.' } });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({ id: 'msg-attachments-test', model: model.id, text: connection.reply, stop_reason: 'end_turn', usage: { inputTokens: 12, outputTokens: 9, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 } });
+    expect(result.content).toHaveLength(1);
+    const outbound = messageRequests(connection.key).at(-1)!.body!;
+    expect(outbound).toMatchObject({ model: model.id, max_tokens: model.max_tokens, messages, system: 'Synthetic text-only review instructions.' });
+    expect(outbound).not.toHaveProperty('files');
+    expect(outbound).not.toHaveProperty('output_file');
+  });
+
+  it('transfers exact UTF-8 source and PNG bytes, with an explicitly limited binary-STL summary only on the final user message', async () => {
+    const connection = await linked('three-formats');
+    const client = await connect(connection.tokens.access_token);
+    const sourceCanary = `SOURCE-CANARY-${randomUUID()}`;
+    const sourceText = `// ${sourceCanary}; units: mm; café, Δ, 🧩\ncube([20, 20, 20]);\n`;
+    const source = Buffer.from(sourceText, 'utf8');
+    const png = getFixture('marker.png')!.data;
+    const stl = Buffer.from(getFixture('cube.stl')!.data);
+    const binaryCanary = `STL-CANARY-${randomUUID()}`;
+    stl.fill(0, 0, 80); stl.write(binaryCanary, 0, 'utf8');
+    for (const value of [sourceCanary, source.toString('base64'), binaryCanary, png.toString('base64'), stl.toString('base64')]) canaries.add(value);
+    const references = [file(source, `source-${randomUUID()}-Δ.scad`, 'text/plain'), file(png, `render-${randomUUID()}.png`, 'image/png'), file(stl, `model-${randomUUID()}.stl`, 'model/stl')];
+    const prompt = `Compare source, rendering and the mesh summary. PROMPT-CANARY-${randomUUID()}`;
+    canaries.add(prompt);
+    const earlier = [{ role: 'user', content: 'Earlier request must remain plain text.' }, { role: 'assistant', content: 'Earlier answer must remain plain text.' }];
+    const beforeDownloads = downloads.length;
+    const result = await ask(client, { messages: [...earlier, { role: 'user', content: prompt }], files: references });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ text: connection.reply, attachments: [receipt(references[0]!, source, 'text'), receipt(references[1]!, png, 'image'), { ...receipt(references[2]!, stl, 'binary_stl_summary'), geometry: { triangle_count: 12, units: 'unspecified', bounds: { min: [0, 0, 0], max: [20, 20, 20] } } }] });
+    expect(result.structuredContent).not.toHaveProperty('output_file');
+    expect(result.content).toHaveLength(1);
+    expect(downloads.slice(beforeDownloads).map(download => download.url)).toEqual(references.map(reference => reference.download_url));
+    for (const download of downloads.slice(beforeDownloads)) { expect(download.publicOrigin).toBe(origin); expect(download.maxBytes).toBeGreaterThan(0); }
+    const outbound = messageRequests(connection.key).at(-1)!.body!;
+    const messages = outbound.messages as ProviderMessage[];
+    expect(messages.slice(0, -1)).toEqual(earlier);
+    expect(messages.at(-1)?.role).toBe('user');
+    const blocks = messages.at(-1)!.content as Array<TextBlock | ImageBlock>;
+    expect(blocks.at(-1)).toEqual({ type: 'text', text: prompt });
+    expect(blocks.filter(block => block.type === 'image')).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }]);
+    const textBlocks = blocks.filter((block): block is TextBlock => block.type === 'text');
+    const sourceBlock = textBlocks.find(block => block.text.includes(sourceText));
+    expect(sourceBlock).toBeDefined();
+    expect(sourceBlock!.text).toContain(references[0]!.file_name);
+    expect(sourceBlock!.text).toContain(hash(source));
+    expect(sourceBlock!.text).toContain(`BEGIN ATTACHMENT CONTENT\n${sourceText}\nEND ATTACHMENT CONTENT`);
+    const summary = textBlocks.find(block => block.text.includes(references[2]!.file_name));
+    expect(summary).toBeDefined();
+    expect(summary!.text).toContain(hash(stl));
+    expect(summary!.text).toMatch(/summary/i);
+    expect(summary!.text).toMatch(/unspecified/i);
+    expect(JSON.parse(summary!.text.split('\n').at(-1)!)).toEqual({ triangle_count: 12, units: 'unspecified', bounds: { min: [0, 0, 0], max: [20, 20, 20] } });
+    expect(JSON.stringify(outbound)).not.toContain(stl.toString('base64'));
+    for (const reference of references) expect(JSON.stringify(outbound)).not.toContain(reference.download_url);
+    expect(JSON.stringify(outbound)).not.toContain('signature=');
+  });
+
+  it('returns an explicitly requested self-contained text resource with exact visible UTF-8 bytes and hash', async () => {
+    const connection = await linked('output-file');
+    const client = await connect(connection.tokens.access_token);
+    const outputCanary = `OUTPUT-CANARY-${randomUUID()}`;
+    const visible = `# Review — café, Δ, 🧩\n${outputCanary}\n`;
+    credentials.get(connection.key)!.reply = visible + connection.key;
+    const expected = visible + '[REDACTED]';
+    canaries.add(outputCanary);
+    const fileName = `review-${randomUUID()}-Δ.md`;
+    canaries.add(fileName);
+    const beforeDownloads = downloads.length;
+    const result = await ask(client, { output_file: { file_name: fileName, mime_type: 'text/markdown' } });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ text: expected, output_file: { file_name: fileName, mime_type: 'text/markdown', bytes: Buffer.byteLength(expected, 'utf8'), sha256: hash(Buffer.from(expected, 'utf8')), complete: true } });
+    const output = (result.structuredContent as { output_file: { uri: string } }).output_file;
+    expect(new URL(output.uri).protocol).toBe('claude-output:');
+    const resources = (result.content as Array<Record<string, unknown>>).filter(item => item.type === 'resource');
+    expect(resources).toEqual([{ type: 'resource', resource: { uri: output.uri, mimeType: 'text/markdown', text: expected } }]);
+    expect((result.content as Array<Record<string, unknown>>).some(item => item.type === 'resource_link')).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(connection.key);
+    expect(downloads.length).toBe(beforeDownloads);
+    expect(messageRequests(connection.key).at(-1)!.body).not.toHaveProperty('output_file');
+  });
+
+  it.each(['max_tokens', 'model_context_window_exceeded', 'pause_turn', 'refusal', 'schema_enforcement_failed'])('defaults output MIME to plain text and labels %s output incomplete', async stopReason => {
+    const connection = await linked('truncated-file');
+    const client = await connect(connection.tokens.access_token);
+    const reply = `INCOMPLETE-REPLY-CANARY-${randomUUID()}`;
+    canaries.add(reply);
+    Object.assign(credentials.get(connection.key)!, { reply, stopReason });
+    const result = await ask(client, { output_file: { file_name: 'partial-review.txt' } });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ text: reply, stop_reason: stopReason, output_file: { mime_type: 'text/plain', bytes: Buffer.byteLength(reply), sha256: hash(Buffer.from(reply)), complete: false } });
+    const embedded = (result.content as Array<Record<string, unknown>>).find(item => item.type === 'resource');
+    expect(embedded).toMatchObject({ resource: { mimeType: 'text/plain', text: reply } });
+  });
+
+  it.each([false, true])('reports an oversized serialized MCP response safely (output file requested: %s) without clamping generation', async outputFile => {
+    const connection = await linked(`large-reply-${outputFile}`);
+    const client = await connect(connection.tokens.access_token);
+    const replyCanary = `LARGE-REPLY-CANARY-${randomUUID()}`;
+    canaries.add(replyCanary);
+    credentials.get(connection.key)!.reply = replyCanary + 'x'.repeat(outputFile ? 1_600_000 : 2_300_000);
+    const result = await ask(client, { max_output_tokens: model.max_tokens, ...(outputFile ? { output_file: { file_name: 'oversized-review.txt' } } : {}) });
+    expect(result).toMatchObject({ isError: true, structuredContent: { error: 'CLAUDE_RESPONSE_TOO_LARGE' } });
+    expect(JSON.stringify(result)).not.toContain(replyCanary);
+    expect(JSON.stringify(result).length).toBeLessThan(2000);
+    expect(messageRequests(connection.key)).toHaveLength(1);
+    expect(messageRequests(connection.key)[0]!.body!.max_tokens).toBe(model.max_tokens);
+  });
+
+  it('returns both results for a small authenticated JSON-RPC batch with each caller-selected budget', async () => {
+    const connection = await linked('small-json-rpc-batch');
+    const requests = [rpcAsk('small-batch-first', `SMALL-BATCH-A-${randomUUID()}`, 211), rpcAsk(702, `SMALL-BATCH-B-${randomUUID()}`, 422)];
+    const before = messageRequests(connection.key).length;
+    const response = await rawRpc(connection.tokens.access_token, requests);
+    expect(Array.isArray(response.json)).toBe(true);
+    const replies = response.json as RpcReply[];
+    expect(replies).toHaveLength(2);
+    for (const request of requests) {
+      expect(replies.find(reply => reply.id === request.id)).toMatchObject({ jsonrpc: '2.0', id: request.id, result: { structuredContent: { text: connection.reply } } });
+    }
+    const generated = messageRequests(connection.key).slice(before);
+    expect(generated).toHaveLength(2);
+    expect(generated.map(request => request.body!.max_tokens).sort()).toEqual([211, 422]);
+  });
+
+  it('replaces an oversized aggregate JSON-RPC batch with id-preserving safe errors after individually valid replies', async () => {
+    const connection = await linked('large-json-rpc-batch');
+    const replyCanary = `AGGREGATE-REPLY-CANARY-${randomUUID()}`;
+    canaries.add(replyCanary);
+    const generatedText = replyCanary + 'x'.repeat(1_200_000);
+    credentials.get(connection.key)!.reply = generatedText;
+    const requests = [rpcAsk('large-batch-first', `LARGE-BATCH-A-${randomUUID()}`, model.max_tokens), rpcAsk(703, `LARGE-BATCH-B-${randomUUID()}`, model.max_tokens - 1)];
+    const individualBytes: number[] = [];
+    for (const request of requests) {
+      const individual = await rawRpc(connection.tokens.access_token, request);
+      const reply = individual.json as RpcReply;
+      expect(reply.id).toBe(request.id);
+      expect(reply.result?.isError).not.toBe(true);
+      expect(reply.result?.structuredContent?.text === generatedText).toBe(true);
+      individualBytes.push(Buffer.byteLength(individual.text, 'utf8'));
+    }
+    for (const bytes of individualBytes) expect(bytes).toBeLessThan(4_500_000);
+    expect(individualBytes.reduce((sum, bytes) => sum + bytes, 0)).toBeGreaterThan(4_500_000);
+    const before = messageRequests(connection.key).length;
+    const aggregate = await rawRpc(connection.tokens.access_token, requests);
+    expect(Array.isArray(aggregate.json)).toBe(true);
+    const errors = aggregate.json as RpcReply[];
+    expect(errors).toHaveLength(2);
+    for (const request of requests) {
+      expect(errors.find(reply => reply.id === request.id)).toEqual({ jsonrpc: '2.0', id: request.id, error: {
+        code: -32603,
+        message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Send these calls separately or request smaller answers.',
+      } });
+    }
+    expect(aggregate.text).not.toContain(replyCanary);
+    expect(Buffer.byteLength(aggregate.text, 'utf8')).toBeLessThan(2000);
+    const generated = messageRequests(connection.key).slice(before);
+    expect(generated).toHaveLength(2);
+    expect(generated.map(request => request.body!.max_tokens).sort()).toEqual([model.max_tokens - 1, model.max_tokens]);
+  });
+
+  it('rejects assistant-last attachment requests before any download or provider operation', async () => {
+    const connection = await linked('assistant-last');
+    const client = await connect(connection.tokens.access_token);
+    const reference = file(Buffer.from('Must not be fetched.'), `assistant-last-${randomUUID()}.txt`, 'text/plain');
+    const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
+    const result = await ask(client, { messages: [{ role: 'user', content: 'Previous prompt' }, { role: 'assistant', content: 'Assistant continuation' }], files: [reference] });
+    expect(result.isError).toBe(true);
+    expect(providerRequests.length).toBe(beforeProvider);
+    expect(downloads.length).toBe(beforeDownloads);
+    expect(JSON.stringify(result)).not.toContain(reference.download_url);
+  });
+
+  it.each([
+    { extension: 'bin', mime: 'application/octet-stream', error: 'UNSUPPORTED_FILE_TYPE' },
+    { extension: 'scad', mime: 'text/plain', error: 'INVALID_TEXT' },
+  ])('rejects a batch containing invalid $extension bytes before inference instead of silently omitting them', async ({ extension, mime, error }) => {
+    const connection = await linked(`invalid-${extension}`);
+    const client = await connect(connection.tokens.access_token);
+    const validText = `VALID-BATCH-PREFIX-CANARY-${randomUUID()}`;
+    canaries.add(validText);
+    const valid = file(Buffer.from(validText), `valid-prefix-${randomUUID()}.txt`, 'text/plain');
+    const reference = file(Buffer.from([0, 255, 254, 1, 2, 3]), `unsupported-${randomUUID()}.${extension}`, mime);
+    const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
+    const result = await ask(client, { files: [valid, reference] });
+    expect(result).toMatchObject({ isError: true, structuredContent: { error } });
+    expect(providerRequests.length).toBe(beforeProvider);
+    expect(downloads.length).toBe(beforeDownloads + 2);
+    expect(JSON.stringify(result)).not.toContain(validText);
+    expect(JSON.stringify(result)).not.toContain(reference.download_url);
+  });
+
+  it.each(['recognized', 'arbitrary'])('fails closed on a %s download error without exposing signed URLs or transport details', async kind => {
+    const connection = await linked(`download-${kind}`);
+    const client = await connect(connection.tokens.access_token);
+    const reference = file(Buffer.from('Not downloaded.'), `download-failure-${randomUUID()}.txt`, 'text/plain');
+    const diagnosticCanary = `DOWNLOAD-ERROR-CANARY-${randomUUID()}`;
+    canaries.add(diagnosticCanary);
+    const rawMessage = `${diagnosticCanary} ${reference.download_url} ${connection.key}`;
+    files.set(reference.download_url, kind === 'recognized' ? new ProbeError('DOWNLOAD_HTTP_ERROR', rawMessage) : new Error(rawMessage));
+    const beforeProvider = providerRequests.length;
+    const result = await ask(client, { files: [reference] });
+    expect(result.isError).toBe(true);
+    expect(providerRequests.length).toBe(beforeProvider);
+    if (kind === 'recognized') expect(result.structuredContent).toMatchObject({ error: 'DOWNLOAD_HTTP_ERROR' });
+    for (const forbidden of [diagnosticCanary, reference.download_url, connection.key]) expect(JSON.stringify(result)).not.toContain(forbidden);
+  });
+
+  it('rejects empty batches and unsupported output MIME types before download or inference', async () => {
+    const connection = await linked('invalid-arguments');
+    const client = await connect(connection.tokens.access_token);
+    const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
+    expect((await ask(client, { files: [] })).isError).toBe(true);
+    expect((await ask(client, { output_file: { file_name: 'model.stl', mime_type: 'application/octet-stream' } })).isError).toBe(true);
+    for (const fileName of ['../model.scad', '/tmp/model.scad', 'folder\\file.txt', 'bad\nname.txt', '.', '..', ' leading.txt']) {
+      expect((await ask(client, { output_file: { file_name: fileName } })).isError).toBe(true);
+    }
+    expect(providerRequests.length).toBe(beforeProvider);
+    expect(downloads.length).toBe(beforeDownloads);
+  });
+
+  it('rejects lone UTF-16 surrogates in output filenames before any download or provider operation', async () => {
+    const connection = await linked('ill-formed-output-filename');
+    const client = await connect(connection.tokens.access_token);
+    const reference = file(Buffer.from('This attachment must not be downloaded.'), `surrogate-check-${randomUUID()}.txt`, 'text/plain');
+    const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
+    for (const fileName of ['lone-high-\ud800.txt', 'lone-low-\udc00.txt']) {
+      const result = await ask(client, { files: [reference], output_file: { file_name: fileName } });
+      expect(result.isError).toBe(true);
+    }
+    expect(downloads.length).toBe(beforeDownloads);
+    expect(providerRequests.length).toBe(beforeProvider);
+  });
+
+  it('isolates concurrent attachments and replies to each authenticated connection without retaining conversation state', async () => {
+    const a = await linked('isolation-A', 'synthetic-workspace-A');
+    const b = await linked('isolation-B', 'synthetic-workspace-B');
+    const clientA = await connect(a.tokens.access_token), clientB = await connect(b.tokens.access_token);
+    const textA = `ATTACHMENT-A-CANARY-${randomUUID()}\n`, textB = `ATTACHMENT-B-CANARY-${randomUUID()}\n`;
+    canaries.add(textA.trim()); canaries.add(textB.trim());
+    const fileA = file(Buffer.from(textA), `connection-A-${randomUUID()}.txt`, 'text/plain');
+    const fileB = file(Buffer.from(textB), `connection-B-${randomUUID()}.txt`, 'text/plain');
+    const [replyA, replyB] = await Promise.all([ask(clientA, { files: [fileA] }), ask(clientB, { files: [fileB] })]);
+    expect(replyA.structuredContent).toMatchObject({ text: a.reply, attachments: [{ file_id: fileA.file_id }] });
+    expect(replyB.structuredContent).toMatchObject({ text: b.reply, attachments: [{ file_id: fileB.file_id }] });
+    const bodyA = JSON.stringify(messageRequests(a.key).at(-1)!.body), bodyB = JSON.stringify(messageRequests(b.key).at(-1)!.body);
+    expect(bodyA).toContain(textA.trim()); expect(bodyA).not.toContain(textB.trim());
+    expect(bodyB).toContain(textB.trim()); expect(bodyB).not.toContain(textA.trim());
+    expect(JSON.stringify(replyA)).not.toContain(fileB.file_id); expect(JSON.stringify(replyB)).not.toContain(fileA.file_id);
+    const beforeB = (await database.query('SELECT to_jsonb(c) AS value FROM relay_credentials c WHERE owner_id=$1', [b.id])).rows[0].value;
+    await ask(clientA, { messages: [{ role: 'user', content: 'A later independent text request.' }] });
+    expect(messageRequests(a.key).at(-1)!.body!.messages).toEqual([{ role: 'user', content: 'A later independent text request.' }]);
+    expect((await database.query('SELECT to_jsonb(c) AS value FROM relay_credentials c WHERE owner_id=$1', [b.id])).rows[0].value).toEqual(beforeB);
+  });
+
+  it('keeps file bytes, identifiers, filenames, signed URLs, prompts and reply canaries out of every relay table', async () => {
+    const connection = await linked('persistence-canary');
+    const client = await connect(connection.tokens.access_token);
+    const text = `FILE-PERSISTENCE-CANARY-${randomUUID()}\n`;
+    const prompt = `PROMPT-PERSISTENCE-CANARY-${randomUUID()}`;
+    canaries.add(text.trim()); canaries.add(prompt);
+    const reference = file(Buffer.from(text), `persistence-canary-${randomUUID()}.txt`, 'text/plain');
+    const result = await ask(client, { messages: [{ role: 'user', content: prompt }], files: [reference], output_file: { file_name: 'ephemeral-review.txt', mime_type: 'text/plain' } });
+    expect(result.isError).not.toBe(true);
+    const status = await client.callTool({ name: 'get_connection_status', arguments: {} });
+    const statusJson = JSON.stringify(status);
+    for (const canary of canaries) expect(statusJson).not.toContain(canary);
+    const tables = (await database.query('SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename')).rows;
+    expect(tables.length).toBeGreaterThanOrEqual(8);
+    for (const { tablename } of tables) {
+      expect(tablename).toMatch(/^relay_[a-z_]+$/);
+      const hits = await database.query(`SELECT count(*) FROM "${tablename}" r WHERE EXISTS (
+        SELECT 1 FROM unnest($1::text[]) AS canary(value) WHERE strpos(row_to_json(r)::text, canary.value) > 0
+      )`, [[...canaries]]);
+      expect(Number(hits.rows[0].count), `Payload canary persisted in ${tablename}`).toBe(0);
+    }
+  });
+});

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ClaudeProvider, validateAnthropicCredential } from '../src/claude/provider.js';
+import { ClaudeProvider, validateAnthropicCredential, assertMessagesRequestSize, MAX_MESSAGES_REQUEST_BYTES, type ClaudeContentBlock, type ClaudeMessageContent } from '../src/claude/provider.js';
 import { CredentialVault } from '../src/credentials/index.js';
+import { getFixture } from '../src/fixtures.js';
 import { KEY_A, KEY_B, deferred, vaultFixture } from './credentials-fixtures.js';
 
 function json(value: unknown, status = 200) {
@@ -81,6 +82,7 @@ describe('Anthropic credential validation', () => {
     [400, 'invalid_request_error', 'anthropic-workspace-id header must be a valid workspace ID.', 'CLAUDE_WORKSPACE_INVALID'],
     [404, 'not_found_error', 'Workspace `some-uuid` not found.', 'CLAUDE_WORKSPACE_INVALID'],
     [403, 'permission_error', `Denied ${KEY_A}`, 'CLAUDE_PERMISSION_DENIED'],
+    [413, 'request_too_large', `Oversized ${KEY_A}`, 'CLAUDE_REQUEST_TOO_LARGE'],
     [402, 'billing_error', `No credits ${KEY_A}`, 'CLAUDE_BILLING_ERROR'],
     [400, 'invalid_request_error', 'Your credit balance is too low.', 'CLAUDE_BILLING_ERROR'],
     [429, 'rate_limit_error', 'Monthly spend cap reached.', 'CLAUDE_BILLING_ERROR'],
@@ -280,4 +282,205 @@ describe('per-connection Claude calls', () => {
       expect(await vault.status('A')).not.toHaveProperty('lastUsedAt');
     },
   );
+});
+
+describe('prepared multimodal message content', () => {
+  const png = getFixture('marker.png')!.data;
+  const image: ClaudeContentBlock = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } };
+  const signedUrl = 'https://files.example.test/private-model?signature=synthetic-signature-not-for-provider';
+  const fileId = 'synthetic-native-file-id-not-for-provider';
+
+  it('sends exact prepared source text and image bytes with prior turns, without attachment transport metadata', async () => {
+    const { vault } = vaultFixture();
+    await vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' });
+    const source = '// Millimetres; café, Δ\r\nmodule divider() { cube([20, 30, 4]); }\r\n';
+    // Deliberately include descriptor metadata to ensure projection does not
+    // copy accidental caller properties into the provider's content blocks.
+    const content = [
+      { type: 'text', text: 'Review the model and reference image.' },
+      { type: 'text', text: source, file_id: fileId, download_url: signedUrl },
+      { ...image, file_id: fileId, download_url: signedUrl,
+        source: { type: 'base64', media_type: 'image/png', data: png.toString('base64'), file_id: fileId, download_url: signedUrl } },
+    ] as ClaudeContentBlock[];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      expect(new URL(requestUrl(input)).pathname).toBe('/v1/messages');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer ${KEY_A}`);
+      expect(headers.get('anthropic-workspace-id')).toBe('workspace-A');
+      const serialized = String(init?.body);
+      expect(serialized).not.toContain(signedUrl);
+      expect(serialized).not.toContain(fileId);
+      expect(serialized).not.toContain(KEY_A);
+      const body = JSON.parse(serialized);
+      expect(assertMessagesRequestSize(body)).toBe(Buffer.byteLength(serialized, 'utf8'));
+      expect(body).toMatchObject({ model: 'caller-chosen-model', max_tokens: 500000, system: 'Check clearances.', stream: true });
+      expect(body.messages).toEqual([
+        { role: 'user', content: 'Initial dimensions' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Prior visible answer' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Review the model and reference image.' }, { type: 'text', text: source }, image] },
+      ]);
+      expect(Buffer.from(body.messages[2].content[2].source.data, 'base64')).toEqual(png);
+      return messageStream(`Visible review ${KEY_A}`, true);
+    });
+    const before = structuredClone(content);
+    const result = await new ClaudeProvider({ vault, fetch }).message('A', {
+      model: 'caller-chosen-model', system: 'Check clearances.', maxTokens: 500000,
+      messages: [{ role: 'user', content: 'Initial dimensions' }, { role: 'assistant', content: [{ type: 'text', text: 'Prior visible answer' }] }, { role: 'user', content }],
+    });
+    expect(content).toEqual(before);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.text).toBe('Visible review [REDACTED]');
+    for (const omitted of [KEY_A, signedUrl, fileId, 'synthetic non-visible block', 'synthetic-signature']) expect(JSON.stringify(result)).not.toContain(omitted);
+  });
+
+  it.each(['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const)('accepts a prepared base64 %s source without converting its bytes', async mediaType => {
+    const { vault } = vaultFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    // Format decoding belongs to attachment preparation; this boundary checks
+    // the SDK block shape and exact base64 bytes, using an injected transport.
+    const data = Buffer.from(`synthetic-prepared-${mediaType}-bytes\0`, 'utf8').toString('base64');
+    const block: ClaudeContentBlock = { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: 'user', content: [block] }]);
+      return messageStream('Synthetic image response');
+    });
+    await new ClaudeProvider({ vault, fetch }).message('A', { model: model.id, messages: [{ role: 'user', content: [block] }], maxTokens: 100 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the selected model’s published output maximum for image messages when the caller omits it', async () => {
+    const { vault } = vaultFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    const paths: string[] = [];
+    const provider = new ClaudeProvider({ vault, fetch: async (input, init) => {
+      const path = new URL(requestUrl(input)).pathname;
+      paths.push(path);
+      if (path === '/v1/models/claude-test') return json(model);
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: model.id, max_tokens: model.max_tokens, messages: [{ role: 'user', content: [image] }] });
+      return messageStream('Synthetic image response');
+    } });
+    await provider.message('A', { model: model.id, messages: [{ role: 'user', content: [image] }] });
+    expect(paths).toEqual(['/v1/models/claude-test', '/v1/messages']);
+  });
+
+  it('keeps concurrent image/source payloads and response redaction scoped to their own connection', async () => {
+    const { vault } = vaultFixture();
+    await Promise.all([vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' }), vault.save('B', { apiKey: KEY_B, workspaceId: 'workspace-B' })]);
+    const payload = (owner: string): ClaudeContentBlock[] => [
+      { type: 'text', text: `source-for-${owner}` },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(`synthetic-image-for-${owner}`).toString('base64') } },
+    ];
+    const gate = deferred();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      const key = headers.get('authorization');
+      const owner = key === `Bearer ${KEY_A}` ? 'A' : 'B';
+      expect(key).toBe(`Bearer ${owner === 'A' ? KEY_A : KEY_B}`);
+      expect(headers.get('anthropic-workspace-id')).toBe(`workspace-${owner}`);
+      expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: 'user', content: payload(owner) }]);
+      if (owner === 'A') await gate.promise;
+      else gate.resolve();
+      return messageStream(`Reply for ${owner}: ${owner === 'A' ? KEY_A : KEY_B}`, true);
+    });
+    const provider = new ClaudeProvider({ vault, fetch });
+    const [a, b] = await Promise.all(['A', 'B'].map(owner => provider.message(owner, { model: model.id, messages: [{ role: 'user', content: payload(owner) }], maxTokens: 100 })));
+    expect(a!.text).toBe('Reply for A: [REDACTED]');
+    expect(b!.text).toBe('Reply for B: [REDACTED]');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['null', null], ['empty blocks', []], ['non-array object', { type: 'text', text: 'Hello' }],
+    ['null block', [null]], ['text without text', [{ type: 'text' }]], ['non-string text', [{ type: 'text', text: 123 }]],
+    ['thinking block', [{ type: 'thinking', thinking: 'synthetic-hidden-input', signature: 'synthetic' }]],
+    ['tool block', [{ type: 'tool_use', id: 'synthetic', name: 'tool', input: {} }]],
+    ['URL image', [{ type: 'image', source: { type: 'url', url: signedUrl } }]],
+    ['provider file image', [{ type: 'image', source: { type: 'file', file_id: fileId } }]],
+    ['missing image source', [{ type: 'image' }]],
+    ['unsupported image type', [{ type: 'image', source: { type: 'base64', media_type: 'image/svg+xml', data: 'YQ==' } }]],
+    ['non-string media type', [{ type: 'image', source: { type: 'base64', media_type: { value: 'image/png' }, data: 'YQ==' } }]],
+    ['empty image data', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: '' } }]],
+    ['non-string image data', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: ['YQ=='] } }]],
+    ['malformed base64', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'not base64' } }]],
+    ['unpadded base64', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ' } }]],
+    ['base64url data', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: '_w==' } }]],
+    ['noncanonical base64 padding bits', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YR==' } }]],
+    ['data URL', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'data:image/png;base64,YQ==' } }]],
+  ])('rejects %s before revalidation or provider traffic', async (_label, content) => {
+    const validate = vi.fn(async () => {});
+    const { vault, repository } = vaultFixture(validate);
+    await vault.save('A', { apiKey: KEY_A });
+    repository.records.get('A')!.validatedAt = new Date(0);
+    validate.mockClear();
+    const before = structuredClone(repository.records.get('A'));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const provider = new ClaudeProvider({ vault, fetch });
+    await expect(provider.message('A', { model: model.id, messages: [{ role: 'user', content: content as ClaudeMessageContent }], maxTokens: 100 })).rejects.toMatchObject({ code: 'CLAUDE_REQUEST_INVALID' });
+    expect(validate).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(repository.records.get('A')).toEqual(before);
+  });
+
+  it.each([
+    [401, 'CLAUDE_KEY_INVALID', 'needs_attention'], [402, 'CLAUDE_BILLING_ERROR', 'ready'],
+    [403, 'CLAUDE_PERMISSION_DENIED', 'ready'], [404, 'CLAUDE_MODEL_UNAVAILABLE', 'ready'], [413, 'CLAUDE_REQUEST_TOO_LARGE', 'ready'],
+    [429, 'CLAUDE_RATE_LIMITED', 'ready'], [500, 'CLAUDE_UNAVAILABLE', 'ready'],
+  ])('keeps the existing sanitized HTTP %i classification for image requests', async (status, code, state) => {
+    const { vault } = vaultFixture();
+    await vault.save('A', { apiKey: KEY_A });
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => json({ error: { type: 'synthetic_error', message: `Failure ${KEY_A} ${signedUrl} ${fileId}` }, request_id: `request-${KEY_A}` }, Number(status)));
+    const provider = new ClaudeProvider({ vault, fetch });
+    const error = await provider.message('A', { model: model.id, messages: [{ role: 'user', content: [image] }], maxTokens: 100 }).catch(error => error);
+    expect(error).toMatchObject({ code });
+    for (const omitted of [KEY_A, signedUrl, fileId]) expect(`${String(error)} ${JSON.stringify(error)}`).not.toContain(omitted);
+    expect(error).not.toHaveProperty('cause');
+    expect(await vault.status('A')).toMatchObject({ status: state, lastProviderError: { code } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('serialized Messages request size', () => {
+  it.each([
+    '', 'plain text', 'Quotes: " backslash: \\ controls: \b\f\n\r\t\v\0', 'café, Δ, 🧩',
+    'a'.repeat(16_383) + '🧩' + 'b'.repeat(16_385), 'lone surrogates: \ud800 \udc00',
+  ])('counts exact UTF-8 JSON bytes and accepts the inclusive boundary (%#)', value => {
+    const body = { model: model.id, system: value, stream: true, max_tokens: 500000,
+      messages: [{ role: 'user', content: [{ type: 'text', text: value }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'YQ==' } }] }] };
+    const expected = Buffer.byteLength(JSON.stringify(body), 'utf8');
+    const before = structuredClone(body);
+    expect(assertMessagesRequestSize(body, expected)).toBe(expected);
+    expect(assertMessagesRequestSize(body, expected + 1)).toBe(expected);
+    expect(() => assertMessagesRequestSize(body, expected - 1)).toThrowError(expect.objectContaining({ code: 'CLAUDE_REQUEST_TOO_LARGE', status: 413 }));
+    expect(body).toEqual(before);
+  });
+
+  it('accounts for max_tokens when an omitted budget is resolved without reserving a smaller arbitrary limit', () => {
+    const known = { model: model.id, messages: [{ role: 'user', content: 'Synthetic source' }], stream: true };
+    const resolved = { ...known, max_tokens: model.max_tokens };
+    const knownBytes = Buffer.byteLength(JSON.stringify(known)), resolvedBytes = Buffer.byteLength(JSON.stringify(resolved));
+    expect(assertMessagesRequestSize(known, knownBytes)).toBe(knownBytes);
+    expect(() => assertMessagesRequestSize(resolved, knownBytes)).toThrowError(expect.objectContaining({ code: 'CLAUDE_REQUEST_TOO_LARGE' }));
+    expect(assertMessagesRequestSize(resolved, resolvedBytes)).toBe(resolvedBytes);
+    expect(resolved.max_tokens).toBe(model.max_tokens);
+  });
+
+  it('rejects a practical escaping-heavy source before reading a vault or making any provider request', async () => {
+    expect(MAX_MESSAGES_REQUEST_BYTES).toBe(128_000_000);
+    // This fits inside one 25 MiB downloaded file, but JSON's six-byte escape
+    // for vertical tab takes its serialized content over the published cap.
+    const source = '\v'.repeat(Math.floor(MAX_MESSAGES_REQUEST_BYTES / 6) + 1);
+    expect(Buffer.byteLength(source)).toBeLessThan(25 * 1024 * 1024);
+    const { vault } = vaultFixture();
+    const withCredential = vi.spyOn(vault, 'withCredential');
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const provider = new ClaudeProvider({ vault, fetch });
+    for (const maxTokens of [undefined, 500000]) {
+      await expect(provider.message('no-key-needed-for-preflight', { model: model.id,
+        messages: [{ role: 'user', content: [{ type: 'text', text: source }] }],
+        ...(maxTokens === undefined ? {} : { maxTokens }),
+      })).rejects.toMatchObject({ code: 'CLAUDE_REQUEST_TOO_LARGE', status: 413 });
+    }
+    expect(withCredential).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

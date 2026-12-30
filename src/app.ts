@@ -1,13 +1,14 @@
 import { timingSafeEqual } from 'node:crypto';
 import express, { type ErrorRequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createProbeServer } from './probe.js';
 import { fixtureNames, getFixture } from './fixtures.js';
 import type { Downloader } from './download.js';
 import { authUrls, createMcpAccessVerifier, getProtectedResourceMetadata, type AuthenticatedConnection } from './auth/index.js';
 import { mountAccountRoutes } from './account/routes.js';
 import { errorPage } from './account/pages.js';
-import { createClaudeServer, RELAY_VERSION } from './claude/server.js';
+import { createClaudeServer, MAX_MCP_RESPONSE_BYTES, RELAY_VERSION } from './claude/server.js';
 import { runtimeFromEnvironment, type ClaudeRuntime } from './runtime.js';
 
 export type AppOptions = {
@@ -35,8 +36,8 @@ export function createApp(options: AppOptions = {}) {
   const publicMode = options.publicMode === true;
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
-  app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase: options.claude ? 'M2' : 'M0', description: 'Claude connection relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M2' : 'M0', version: RELAY_VERSION, claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
+  app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase: options.claude ? 'M3' : 'M0', description: 'Claude file and text relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', phase: options.claude ? 'M3' : 'M0', version: RELAY_VERSION, claude_configured: Boolean(options.claude), claude_configuration_error: options.claudeConfigurationError ?? false }));
 
   if (options.claude) {
     const runtime = options.claude;
@@ -68,14 +69,31 @@ export function createApp(options: AppOptions = {}) {
       }
     });
     // Match Vercel's documented 4.5 MB request-body ceiling. File bytes use
-    // download references in the independent probe, not JSON/base64 here.
+    // download references, not JSON/base64 in incoming tool arguments.
     app.use('/claude/mcp', express.json({ limit: 4_500_000 }));
     app.post('/claude/mcp', async (req, res) => {
       const { connectionId, grantStatus }: AuthenticatedConnection = res.locals.identity;
-      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime });
-      const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime,
+        ...(options.downloader ? { downloader: options.downloader } : {}),
+      });
+      const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void server.close(); });
-      try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }
+      try {
+        await server.connect(transport);
+        const headers = new Headers(Object.entries(req.headers).flatMap(([name, value]) => value === undefined ? [] : Array.isArray(value) ? value.map(item => [name, item] as [string, string]) : [[name, value] as [string, string]]));
+        const response = await transport.handleRequest(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers }), { parsedBody: req.body });
+        let body = Buffer.from(await response.arrayBuffer());
+        // The SDK can aggregate a JSON-RPC batch. Measure its complete HTTP
+        // response, including JSON escaping and every embedded resource.
+        if (body.length > MAX_MCP_RESPONSE_BYTES) {
+          const replies = JSON.parse(body.toString('utf8')) as { id: string | number | null } | Array<{ id: string | number | null }>;
+          const tooLarge = (reply: { id: string | number | null }) => ({ jsonrpc: '2.0', id: reply.id, error: { code: -32603, message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Send these calls separately or request smaller answers.' } });
+          body = Buffer.from(JSON.stringify(Array.isArray(replies) ? replies.map(tooLarge) : tooLarge(replies)), 'utf8');
+          if (body.length > MAX_MCP_RESPONSE_BYTES) throw new Error('MCP error response exceeds host limit.');
+        }
+        response.headers.forEach((value, name) => res.setHeader(name, value));
+        res.status(response.status).send(body);
+      }
       catch { if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Claude request could not be completed.' } }); }
     });
     app.all('/claude/mcp', (_req, res) => { res.setHeader('Allow', 'POST'); res.status(405).json({ error: 'METHOD_NOT_ALLOWED' }); });
