@@ -18,6 +18,7 @@ const reportSchema = z.strictObject({
     evidence,
   })).min(1),
   findings: z.array(z.strictObject({
+    requirement_id: z.int().positive(),
     severity: z.enum(['low', 'medium', 'high', 'critical']),
     issue: nonblank,
     evidence,
@@ -44,9 +45,7 @@ const revisionReport = reportSchema.extend({
     status: z.enum(['resolved', 'open', 'disputed', 'unverified']),
     reason: nonblank, evidence, next_step: nonblank.nullable(),
   })),
-  findings: z.array(reportSchema.shape.findings.element.extend({
-    id: identifier, requirement_id: z.int().positive(),
-  })),
+  findings: z.array(reportSchema.shape.findings.element.extend({ id: identifier })),
 });
 export type RevisionReport = z.infer<typeof revisionReport>;
 
@@ -61,14 +60,17 @@ export const reviewSystem = [
   'Return a concise JSON report. Give each numbered requirement exactly one verdict using its id.',
   'Cite concrete evidence for every verdict and finding. For a file, use the 1-based attachment number and kind from the manifest.',
   'A visual_observation is visual only. An stl_summary provides only bounds and triangle count, with no units.',
+  'Leave exact feature claims such as bore diameter, centering or through clearance unverified when only an STL summary or image is available.',
   'Use kind prompt and attachment null for evidence in the question or caller context. A requirement alone is not evidence of compliance.',
+  'Identify caller claims as such. Distinguish them from measurements and your own judgments.',
   'For insufficient evidence use unverified, explain the limitation, and use kind missing with attachment null for missing material.',
   'In evidence_requests ask for the smallest specific missing fact or artifact that would help assess an unverified requirement.',
   'Give each request a unique positive integer id. List only relevant unverified requirement_ids, once each. Combine shared needs.',
   'State what is needed and why. Ask for measurements with units, source text, images, limited STL summaries or clarifications.',
   'Never request secrets, access, commands, URLs or unrelated material. Skip declined or explicitly unavailable evidence.',
   'Use an empty evidence_requests array if no useful request remains. A request is not evidence.',
-  'Report only supported issues with severity and actionable fixes. Use empty arrays for no findings or limitations.',
+  'For every issue in findings, set requirement_id to the 1-based id of a violated requirement. Give severity and an actionable fix.',
+  'Use empty arrays for no findings or limitations.',
 ].join(' ');
 
 const kinds = { text: 'source', image: 'visual_observation', binary_stl_summary: 'stl_summary' } as const;
@@ -87,8 +89,8 @@ export function completed(stopReason: string | null) {
   return stopReason === 'end_turn' || stopReason === 'stop_sequence';
 }
 
-type Report = z.infer<typeof reportSchema>;
-type Review =
+export type Report = z.infer<typeof reportSchema>;
+export type Review =
   | { status: 'valid'; report: Report | RevisionReport }
   | { status: 'incomplete' | 'malformed'; reason: string };
 
@@ -116,18 +118,20 @@ export function validateReview(text: string, stopReason: string | null, count: n
   if (!parsed.success) return { status: 'malformed', reason: 'The response does not match the review schema.' };
 
   const report = parsed.data;
-  const ids = new Set(report.requirements.map(row => row.id));
-  if (report.requirements.length !== count || ids.size !== count || report.requirements.some(row => row.id > count)) {
+  const verdicts = new Map(report.requirements.map(row => [row.id, row.status]));
+  if (report.requirements.length !== count || verdicts.size !== count || report.requirements.some(row => row.id > count)) {
     return { status: 'malformed', reason: 'Each requested requirement ID must appear exactly once.' };
+  }
+  if (!revision && report.findings.some(row => verdicts.get(row.requirement_id) !== 'violated')) {
+    return { status: 'malformed', reason: 'Each finding must reference a violated requirement.' };
   }
   if (!report.requirements.every(row => referenced(row.evidence, attachments, row.status === 'unverified'))
       || !report.findings.every(row => referenced(row.evidence, attachments, false))) {
     return { status: 'malformed', reason: 'Invalid evidence kind or attachment reference for this request.' };
   }
-  const unverified = new Set(report.requirements.filter(row => row.status === 'unverified').map(row => row.id));
   const requests = new Set<number>();
   for (const { id, requirement_ids: targets } of report.evidence_requests) {
-    if (requests.has(id) || new Set(targets).size !== targets.length || !targets.every(target => unverified.has(target))) {
+    if (requests.has(id) || new Set(targets).size !== targets.length || !targets.every(target => verdicts.get(target) === 'unverified')) {
       return { status: 'malformed', reason: 'Use unique evidence request IDs and distinct unverified requirements per request.' };
     }
     requests.add(id);

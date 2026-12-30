@@ -35,6 +35,14 @@ export function bounded(reply: CallToolResult, id: string | number) {
   const fits = (result: CallToolResult) =>
     Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result }), 'utf8') <= MAX_MCP_RESPONSE_BYTES;
   if (fits(reply)) return reply;
+  // A derived snapshot must not push an otherwise deliverable paid answer
+  // or its exact requested resource over the platform limit.
+  const review = reply.structuredContent?.review;
+  if (review && typeof review === 'object' && 'handoff' in review) {
+    const { handoff: _handoff, ...rest } = review;
+    const smaller = result({ ...reply.structuredContent, review: { ...rest, handoff_omitted: 'response_size' } }, reply.content.slice(1));
+    if (fits(smaller)) return smaller;
+  }
   const reduced = withoutOptionalPreview(reply);
   if (reduced !== reply && fits(reduced)) return reduced;
   throw new RelayOutputError();

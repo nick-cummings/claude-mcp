@@ -47,12 +47,13 @@ The relay returns no parsed report or downloadable file for failed reviews.
 It never fills missing fields, repairs JSON, retries the review's Messages call
 or switches models. Provider errors still use the usual tool error path.
 
-A valid report in M6 contains five fields.
+A valid report contains five fields.
 
 - `summary` gives the overall assessment.
 - `requirements` lists each one-based input `id` exactly once, with a status
   of `satisfied`, `violated` or `unverified` and supporting `evidence`.
-- `findings` lists each `issue`, its `severity` (low, medium, high or critical),
+- `findings` links each `issue` to a violated requirement by its one-based
+  `requirement_id`. It includes `severity` (low, medium, high or critical),
   `evidence` and `suggested_fix`. An empty list is allowed.
 - `limitations` lists what the reviewer could not establish. It can be empty.
 - [`evidence_requests`](M6-EVIDENCE.md) lists specific evidence needed for
@@ -70,6 +71,10 @@ filenames. Every verdict and finding requires at least one evidence item.
 | `stl_summary` | Binary STL summary receipt, limited to unitless bounds and triangle count |
 | `prompt` | `null` for material in the question or caller context |
 | `missing` | `null` for missing material on an unverified requirement only |
+
+For continuity, keep the separate [M13 handoff](M13-HANDOFF.md) with its
+stable IDs and artifact digests. Use distinct criteria to get a handoff.
+Leave earlier findings and conclusions out of fresh blind reviews.
 
 To download a valid JSON review, add
 `"output_file": {"file_name":"review.json","mime_type":"application/json"}`.
