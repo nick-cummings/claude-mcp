@@ -10,12 +10,15 @@ import { ClaudeProvider, ProviderError, type ClaudeMessageInput } from './provid
 import { fileSchema } from '../probe.js';
 import { MAX_BATCH_BYTES, MAX_FILE_BYTES, type Downloader } from '../download.js';
 import { AttachmentError, prepareAttachments } from './attachments.js';
+import { cadStatus } from '../cad/readiness.js';
+import { bounded, RelayOutputError, result } from './results.js';
+import { generateCad, generationSchema } from './generation.js';
 import { receipt } from './pricing.js';
 import { completed, reviewQuestion, validateReview } from './review.js';
 import { bindRevision, revisionInputError, revisionSchema } from './revision.js';
 
 export const RELAY_VERSION = pkg.version;
-export const MAX_MCP_RESPONSE_BYTES = 4_500_000;
+export { MAX_MCP_RESPONSE_BYTES } from './results.js';
 
 // Keep relay guidance outside Claude's JSON. A client with cached discovery
 // still receives it, and a requested download remains the exact visible answer.
@@ -46,15 +49,6 @@ const incompleteDelivery = {
   instructions: 'Report the incomplete output and stop_reason. Do not save or link this file or repeat the billed call.',
 } as const;
 
-class RelayOutputError extends Error {
-  readonly code = 'CLAUDE_RESPONSE_TOO_LARGE';
-  constructor() { super('The generated MCP reply exceeds Vercel’s 4.5 MB response limit. Request a smaller answer or output-token budget. No file was stored.'); }
-}
-
-function result(data: Record<string, unknown>, extra: ContentBlock[] = []): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(data) }, ...extra], structuredContent: data };
-}
-
 function failure(error: unknown, connectionUrl: string): CallToolResult {
   const safe = error instanceof CredentialError || error instanceof ProviderError || error instanceof AttachmentError || error instanceof RelayOutputError;
   return {
@@ -83,6 +77,7 @@ export function createClaudeServer(options: {
       'For a requested text download, set output_file and ask Claude for the file contents alone. Follow output_file.delivery.',
       'Only for complete output, verify exact UTF-8 byte count and SHA-256, save to ChatGPT Library and give a download link after success.',
       'Report incomplete output or failed delivery. Never link a claude-output: URI.',
+      'Use generate_cad only for explicit CAD creation or revision. Follow its delivery instructions for source and requested exports. Never overwrite inputs.',
       'Use revision_review to compare named versions with prior findings and caller-run tests. Pin known file hashes. Surface disputes and next steps. Never claim Claude ran a test.',
       'For valid review.report.evidence_requests follow review.evidence_handling. Decide locally within the original task permissions. No automatic action or follow-up.',
       'Use discussion for prior opinions and follow-ups. Verify conclusions separately. Report incomplete or malformed reviews without retrying.',
@@ -98,19 +93,19 @@ export function createClaudeServer(options: {
   const readonly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   server.registerTool('get_connection_status', {
     title: 'Check Claude connection',
-    description: 'Read masked connection status, OAuth refresh, key revalidation and relay capabilities. No provider call or validation timestamp change.',
+    description: 'Read masked connection status, OAuth refresh, key revalidation and relay capabilities including a fixed local CAD readiness check. No provider call or validation timestamp change.',
     inputSchema: z.object({}).strict(),
     annotations: readonly,
     _meta: { securitySchemes: security },
   }, async () => {
     try {
-      const [credential, oauth] = await Promise.all([options.vault.status(options.ownerId), options.grantStatus()]);
+      const [credential, oauth, cad] = await Promise.all([options.vault.status(options.ownerId), options.grantStatus(), cadStatus()]);
       const windowOpen = Boolean(oauth.managementExpiresAt && Date.parse(oauth.managementExpiresAt) > Date.now());
       return result({
         connected: true, credential, connection_url: connectionUrl, oauth,
         relay: {
-          version: RELAY_VERSION,
-          capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review'],
+          version: RELAY_VERSION, cad,
+          capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : [])],
           file_inputs: { max_file_bytes: MAX_FILE_BYTES, max_batch_bytes: MAX_BATCH_BYTES, persistence: 'request_memory_only' },
         },
         management: {
@@ -149,12 +144,6 @@ export function createClaudeServer(options: {
       mime_type: z.enum(['text/plain', 'text/markdown', 'application/json']).optional(),
     }).strict().optional().describe('Only when requested, package the exact visible answer as a UTF-8 file. Ask for raw file contents. Follow output_file.delivery to verify, save and link the file.'),
   });
-
-  function bounded(reply: CallToolResult, id: string | number) {
-    // Include both representations and any requested file in the host response limit.
-    if (Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result: reply }), 'utf8') > MAX_MCP_RESPONSE_BYTES) throw new RelayOutputError();
-    return reply;
-  }
 
   async function handle(args: z.infer<typeof askSchema>, id: string | number, estimateOnly: boolean) {
     const { model, messages, system, max_output_tokens, files, output_file, mode, requirements, context, cache = 'off' } = args;
@@ -248,5 +237,15 @@ export function createClaudeServer(options: {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => handle(args, extra.requestId, false));
+  server.registerTool('generate_cad', {
+    title: 'Create or revise an OpenSCAD model',
+    description: 'Only for explicit CAD generation. One billed Claude call creates new editable SCAD. The relay renders it in isolation, checks the mesh and returns only requested exports. Use a new output name. Follow delivery to verify, save and link each file. Checks cannot establish design intent or printability. No automatic retries.',
+    inputSchema: generationSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    _meta: fileMeta,
+  }, async (args, extra) => {
+    try { return await generateCad(args, options, extra.requestId, extra.signal); }
+    catch (error) { return failure(error, connectionUrl); }
+  });
   return server;
 }

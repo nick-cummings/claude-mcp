@@ -106,6 +106,7 @@ export type ClaudeMessageInput = {
   messages: Array<{ role: 'user' | 'assistant'; content: ClaudeMessageContent }>;
   maxTokens?: number;
   system?: string;
+  singleAttempt?: boolean;
   reviewMode?: 'independent_review' | 'revision_review';
   cache?: CachePolicy;
 };
@@ -280,7 +281,7 @@ export class ClaudeProvider {
   async message(ownerId: string, input: ClaudeMessageInput): Promise<ClaudeMessageResult> {
     return this.#withRequest(ownerId, input, async (client, { body }, maxTokens, safeText) => {
       const request = { ...body, max_tokens: maxTokens };
-      const singleAttempt = input.reviewMode !== undefined || (input.cache ?? 'off') !== 'off';
+      const singleAttempt = input.singleAttempt || input.reviewMode !== undefined || (input.cache ?? 'off') !== 'off';
       const message = await client.messages.stream(request, singleAttempt ? { maxRetries: 0 } : {}).finalMessage();
       const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
       return {

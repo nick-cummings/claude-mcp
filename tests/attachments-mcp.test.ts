@@ -2,9 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import express from 'express';
 import { Pool } from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import * as readiness from '../src/cad/readiness.js';
 import { createApp } from '../src/app.js';
 import { AUTH_SCOPES, authUrls } from '../src/auth/index.js';
 import { ProbeError, type Downloader } from '../src/download.js';
@@ -200,7 +201,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     return { text, json: JSON.parse(text) as RpcReply | RpcReply[] };
   }
 
-  it('publishes native file parameters on both prompt tools without changing unauthenticated access', async () => {
+  it('publishes native file parameters on all file-aware tools without changing unauthenticated access', async () => {
     const connection = await linked('metadata');
     const client = await connect(connection.tokens.access_token);
     const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
@@ -208,9 +209,13 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     // A client may display only the beginning of the server instructions.
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
-    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'get_connection_status', 'list_claude_models']);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'list_claude_models']);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
+    const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
+    expect(generation._meta).toEqual(tool._meta);
+    expect(generation.inputSchema.required).toEqual(expect.arrayContaining(['model', 'mode', 'description', 'requirements', 'output_name', 'exports']));
+    expect(generation.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
     expect(estimate._meta).toEqual(tool._meta);
     expect(estimate.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
     expect(estimate.inputSchema.properties).toEqual(Object.fromEntries(
@@ -240,6 +245,142 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(unauthenticated.status).toBe(401);
     expect(providerRequests.length).toBe(beforeProvider);
     expect(downloads.length).toBe(beforeDownloads);
+  });
+
+  const cadArgs = {
+    mode: 'create', model: model.id, description: 'Create the requested part.', requirements: ['20 mm cube'],
+    output_name: 'part-v2', exports: ['stl'], expected_bounds_mm: { min: [0, 0, 0], max: [20, 20, 20], tolerance_mm: 0 },
+  };
+  const cad = (client: Client, args: Record<string, unknown> = {}) =>
+    client.callTool({ name: 'generate_cad', arguments: { ...cadArgs, ...args } });
+
+  it('delivers exact UTF-8 and binary resources once per authorized generation, isolated from other connections', async () => {
+    const a = await linked('cad-create'), b = await linked('cad-other');
+    const client = await connect(a.tokens.access_token);
+    const scad = '// café Δ mm ' + randomUUID() + '\nsize=20; cube(size);\n';
+    credentials.get(a.key)!.reply = scad;
+    canaries.add(scad.trim());
+    const reply = await cad(client);
+    expect(reply.isError).not.toBe(true);
+    const { content, structuredContent } = reply as { content: Array<{ type: string; resource?: { uri: string; mimeType: string; text?: string; blob?: string } }>; structuredContent: { artifacts: Array<{uri: string}> } };
+    expect(content.map(c => c.type)).toEqual(['text', 'resource', 'resource']);
+    const source = content[1]!.resource!, mesh = content[2]!.resource!;
+    expect(source).toEqual({ uri: expect.stringMatching(/^claude-output:.*\/part-v2.scad$/), mimeType: 'text/plain', text: scad });
+    expect(mesh).toEqual({ uri: expect.stringMatching(/^claude-output:.*\/part-v2.stl$/), mimeType: 'model/stl', blob: expect.any(String) });
+    const stl = Buffer.from(mesh.blob!, 'base64');
+    expect(stl.readUInt32LE(80)).toBe(12);
+    expect(structuredContent).toMatchObject({
+      mode: 'create', model: model.id, stop_reason: 'end_turn', status: 'validated', usage: { outputTokens: 9 },
+      validation: { triangle_count: 12, signed_volume_mm3: 8000, expected_bounds_mm: cadArgs.expected_bounds_mm },
+      delivery: expect.stringMatching(/base64.*SHA-256.*Library.*Never overwrite/),
+      artifacts: [
+        { file_name: 'part-v2.scad', mime_type: source.mimeType, uri: source.uri, bytes: Buffer.byteLength(scad), sha256: hash(Buffer.from(scad)) },
+        { file_name: 'part-v2.stl', mime_type: mesh.mimeType, uri: mesh.uri, bytes: 684, sha256: hash(stl) },
+      ],
+    });
+    expect(JSON.stringify(structuredContent)).not.toContain(mesh.blob);
+    const requests = messageRequests(a.key);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).toMatchObject({ model: model.id, max_tokens: model.max_tokens, system: expect.stringMatching(/OpenSCAD.*untrusted/) });
+    expect(messageRequests(b.key)).toHaveLength(0);
+    expect(JSON.stringify(await ask(await connect(b.tokens.access_token)))).not.toContain('part-v2');
+    expect(JSON.stringify(messageRequests(b.key))).not.toContain(scad.trim());
+  });
+
+  it('binds a revision to the selected source, sends reference evidence and delivers only new source on request', async () => {
+    const a = await linked('cad-revise');
+    const client = await connect(a.tokens.access_token);
+    const original = Buffer.from('// ' + randomUUID() + '\ncube(10);\n');
+    const image = file(getFixture('marker.png')!.data, 'view-v1.png', 'image/png');
+    const scad = file(original, 'part-v1.scad', 'text/plain');
+    const pin = { attachment: 2, sha256: hash(original) };
+    const revised = 'size=20; cube(size);';
+    credentials.get(a.key)!.reply = revised;
+    const reply = await cad(client, { mode: 'revise', source: pin, files: [image, scad], max_output_tokens: 5000, exports: [] });
+    expect(reply.structuredContent).toMatchObject({
+      status: 'validated', source: pin, attachments: [{ interpretation: 'image' }, receipt(scad, original, 'text')],
+      artifacts: [{ file_name: 'part-v2.scad', sha256: hash(Buffer.from(revised)) }],
+    });
+    expect(reply.content).toHaveLength(2);
+    expect(JSON.stringify(reply)).not.toContain('part-v2.stl');
+    expect(files.get(scad.download_url)).toEqual(original);
+    const [request] = messageRequests(a.key);
+    expect(request!.body).toMatchObject({ max_tokens: 5000 });
+    const sent = (request!.body!.messages as ProviderMessage[])[0]!.content as TextBlock[];
+    expect(sent[1]!.type).toBe('image');
+    expect(sent[2]!.text).toContain(original.toString());
+    expect(sent.at(-1)!.text).toContain(JSON.stringify(pin));
+    for (const ref of [scad, image]) {
+      expect(JSON.stringify(request!.body)).not.toContain(ref.download_url);
+      expect(JSON.stringify(request!.body)).not.toContain(ref.file_id);
+    }
+  });
+
+  it('rejects ambiguous revisions, unsafe filenames, settings, missing evidence and stale hashes before billing', async () => {
+    const a = await linked('cad-invalid');
+    const client = await connect(a.tokens.access_token);
+    const scad = file(Buffer.from('cube(1);'), 'part.scad', 'text/plain');
+    const revise = { mode: 'revise', files: [scad], source: { attachment: 1 } };
+    const before = downloads.length;
+    for (const bad of [
+      { ...revise, mode: 'create' }, { mode: 'revise' }, { ...revise, source: { attachment: 2 } },
+      { ...revise, output_name: 'PART' }, { ...revise, output_name: '../part' }, { ...revise, output_name: 'a\\b' },
+      { ...revise, output_name: 'x\n' }, { exports: ['step'] }, { exports: ['stl', 'stl'] }, { system: 'override' },
+      { requirements: [' '] }, { description: '' }, { expected_bounds_mm: { ...cadArgs.expected_bounds_mm, max: [0, 1, 2] } },
+    ]) expect((await cad(client, bad)).isError).toBe(true);
+    expect(downloads).toHaveLength(before);
+    expect(await cad(client, { ...revise, source: { attachment: 1, sha256: '0'.repeat(64) } })).toMatchObject({ isError: true, structuredContent: { error: 'CAD_HASH_MISMATCH' } });
+    expect((await cad(client, { ...revise, files: [file(getFixture('marker.png')!.data, 'fake.scad', 'image/png')] })).isError).toBe(true);
+    expect(messageRequests(a.key)).toHaveLength(0);
+  });
+
+  it('fails closed before billing on a busy or unavailable worker and releases the reservation', async () => {
+    const a = await linked('cad-worker'), b = await linked('cad-concurrent');
+    const first = await connect(a.tokens.access_token), second = await connect(b.tokens.access_token);
+    let unblock!: (value: null) => void;
+    const held = new Promise<null>(resolve => { unblock = resolve; });
+    const check = vi.spyOn(readiness, 'readyWorker').mockReturnValueOnce(held).mockResolvedValueOnce(null);
+    const started = cad(first);
+    try {
+      await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+      expect(await cad(second)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_BUSY' } });
+      unblock(null);
+      expect(await started).toMatchObject({ isError: true, structuredContent: { error: 'CAD_WORKER_FAILED' } });
+      expect(await cad(second)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_WORKER_FAILED' } });
+      expect(messageRequests(a.key)).toHaveLength(0);
+      expect(messageRequests(b.key)).toHaveLength(0);
+    } finally { unblock(null); check.mockRestore(); }
+  });
+
+  it('applies the transport limit after escaping and retains the one paid receipt', async () => {
+    const a = await linked('cad-escaped');
+    const client = await connect(a.tokens.access_token);
+    credentials.get(a.key)!.reply = '// ' + '"'.repeat(2_250_000) + '\ncube(20);';
+    const r = await cad(client);
+    expect(r).toMatchObject({ isError: true, structuredContent: { error: 'CAD_OUTPUT_TOO_LARGE', usage: { outputTokens: 9 } } });
+    expect(r.content).toHaveLength(1);
+    expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  it('withholds both artifacts on incomplete, unsafe, failed or mismatched generation and preserves usage without retry', async () => {
+    const a = await linked('cad-failures');
+    const client = await connect(a.tokens.access_token);
+    let calls = 0;
+    for (const [reason, source, error] of [
+      ['max_tokens', 'cube(20);', 'CAD_INCOMPLETE'],
+      ['refusal', 'cube(20);', 'CAD_INCOMPLETE'],
+      ['end_turn', 'include <secret.scad>', 'CAD_SOURCE_INVALID'],
+      ['end_turn', 'assert(false, "private-diagnostic"); cube(20);', 'CAD_RENDER_FAILED'],
+      ['end_turn', 'cube(19);', 'CAD_BOUNDS_MISMATCH'],
+      ['end_turn', '// ' + 'x'.repeat(4_500_000), 'CAD_OUTPUT_TOO_LARGE'],
+    ] as const) {
+      credentials.set(a.key, { reply: source, stopReason: reason });
+      const r = await cad(client);
+      expect(r).toMatchObject({ isError: true, structuredContent: { error, status: 'failed', usage: { outputTokens: 9 }, stop_reason: reason } });
+      expect(r.content).toHaveLength(1);
+      expect(JSON.stringify(r)).not.toMatch(/private-diagnostic|secret\.scad|claude-output:|artifacts/);
+      expect(messageRequests(a.key)).toHaveLength(++calls);
+    }
   });
 
   const review = {
