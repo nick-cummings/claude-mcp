@@ -37,6 +37,7 @@ instructions.
 | M18 | [Check print profiles and assembly tolerances](M18-PRINT.md) | Catch an undersized wall, flag an overhang and show a nominally clear assembly losing its required gap. |
 | M19 | [Visual collision reports and animated assemblies](M19-VISUALIZATION.md) | Show a mid-slide violation in a PNG and GIF, preserve all pair results and withhold images when alignment is missing. |
 | M20 | [Correct measured CAD failures](M20-CORRECTION.md) | Fix a measured defect in one explicitly authorized revision. Withhold the candidate if any regression check fails or remains unverified. |
+| M21 | [Connection maintenance and resumable jobs](M21-INFRASTRUCTURE.md) | Count inactive connections without deleting them. Retrieve a job across requests and prevent a second inference after interrupted delivery. |
 
 ## Current architecture
 
@@ -52,6 +53,8 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
 | `src/claude/` | Model metadata, explicit text history, request-scoped attachments, review validation, caller-owned handoffs and visible response files |
 | `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, dimensional comparisons, plane sections, PNG rendering and clearance checks |
+| `src/jobs/` | Encrypted snapshots, worker leases, inference checkpoints and result retrieval |
+| `src/lifecycle.ts`, `src/maintenance.ts` | Inactivity reports, optional deletion, job expiry and recovery |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -60,11 +63,13 @@ probe configuration. Public probe mode cannot grant Claude access.
 
 ## Persistence boundary
 
-Persist only the encrypted API key and protocol state needed to authorize/revoke
-its use. Do not persist prompt/response content, discussion threads, projects,
-models, or generated files. Callers provide the conversation context and input
-references required for each request. Store credential revision/status and use/
-validation timestamps for diagnostics and a possible future dormant-cleanup policy.
+Persist encrypted credentials, protocol state, activity timestamps and the
+latest aggregate maintenance report. Foreground tools process prompts,
+responses and files within the request. Callers supply their own context.
+An explicitly requested [background job](M21-INFRASTRUCTURE.md) stores an
+encrypted input snapshot and any checkpoint until the job reaches a terminal
+state. Its encrypted result is available for seven days. Minimal job IDs
+remain reserved against replay until grant or connection revocation.
 
 M2 adds `relay_*` tables. Old M1 account data is left inactive and unchanged; it
 must not be copied into new connection IDs because encryption is bound to its
@@ -80,13 +85,16 @@ not assume a ChatGPT disconnect callback exists.
 | `list_claude_models` | `{}` | Available models, limits and capabilities through the connected key |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and JSON handoff, and a requested embedded UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `correction`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 | `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
 | `check_cad_print` | One or more STL `files`, named `parts`, `units`, printer and material `profile`, optional `wall_probes` and assembly inputs | Individual print checks and assembly gaps with tolerance allowances. No provider call |
 | `visualize_cad_assembly` | Assembly inputs plus optional `focus`, `view`, `animation`, `surface_tolerance_mm` and `output_name` | All pair results, an annotated PNG and an optional animated GIF of the selected motion. No provider call |
+| `start_relay_job` | Fresh UUID v4 `job_id`, `tool`, `arguments_json`, optional native `files` | Queue one authorized operation and retain an encrypted snapshot |
+| `get_relay_job` | `job_id`, optional `include_result` | Poll or resume eligible work, retrieve saved results and files |
+| `cancel_relay_job` | `job_id` | Cancel unfinished work. A dispatched inference can still incur a charge |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -112,7 +120,7 @@ documented lifecycle before this feature ships.
 revise operation. It returns new editable source and only the requested
 validated export. The worker uses transient memory with a fixed lifetime.
 The service has no general command tool, project history, automatic repair
-loop, background queue or second CAD engine.
+loop or second CAD engine.
 
 [M10](M10-PREVIEWS.md) adds an optional three-view PNG rendered from the
 same validated mesh. The image supports visual review. Feature dimensions
@@ -122,8 +130,8 @@ and internal clearances still require independent checks.
 
 [M11](M11-INSPECTION.md) inspects a binary STL directly. In `inspect_cad`,
 compiling a supplied SCAD file requires explicit permission and `format: "openscad"`. The caller
-declares units and selects any axis-aligned cuts. Inspection keeps the file
-and results within the request. Sharing selected evidence with Claude
+declares units and selects any axis-aligned cuts. Foreground inspection
+keeps the file and results within the request. Sharing selected evidence with Claude
 requires a separate authorized review.
 
 ## Feature measurements
@@ -168,18 +176,18 @@ The relay measures a pinned original and sends Claude the failures and
 guard conditions. One candidate must pass every declared check against
 the same companion meshes and placements. Adoption stays with the user.
 
-## Long-running requests
+## Long-running requests and maintenance
 
-[M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
-at most one inference attempt per call and timing receipts. Separate job storage
-remains deferred pending evidence of client or hosting limits in normal use.
+[M9](M9-RELIABILITY.md) covers foreground deadlines, cancellation and
+execution receipts. [M21](M21-INFRASTRUCTURE.md) adds optional resumable
+jobs. Queued work can resume before dispatch. A worker with a saved Claude
+reply can resume local processing. An uncertain dispatch without a reply
+cannot be replayed automatically.
 
-## Later maintenance
-
-The suggested 30-day dormant-key/session deletion remains deferred. Before adding
-it, define what activity counts, how active grants are revoked, what the user sees
-on reconnect, and how secret deletion is verified. Do not silently add a trial
-window or deployment expiry. Key validation checks freshness, not connection age.
+Daily maintenance reports connections idle for at least 30 days by default.
+Deleting dormant credentials and sessions requires a separate operator
+decision and explicit configuration. Job expiry and recovery remain active
+in report mode.
 
 ## Acceptance order
 
@@ -188,11 +196,9 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For [M20](M20-CORRECTION.md), confirm that a stale pin and an already
-   passing target each stop without inference. Then request one correction
-   to a small slider, verify continuous clearance and print checks, and
-   compare source and mesh digests with the returned bytes. Confirm one
-   inference attempt in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
+5. For [M21](M21-INFRASTRUCTURE.md#release-checks), check the effective
+   inactivity policy, protected maintenance endpoint and native job tools.
+   Verify retrieval and duplicate protection without changing live credentials.
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

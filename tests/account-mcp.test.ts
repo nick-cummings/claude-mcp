@@ -274,7 +274,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     expect((await client.listTools()).tools.map(tool => tool.name)).toEqual([
       'get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude',
       'generate_cad', 'inspect_cad', 'check_cad_clearance', 'check_cad_motion', 'check_cad_assembly', 'check_cad_print',
-      'visualize_cad_assembly',
+      'visualize_cad_assembly', 'start_relay_job', 'get_relay_job', 'cancel_relay_job',
     ]);
     expect(await client.callTool({ name: 'get_connection_status', arguments: {} })).toMatchObject({ structuredContent: { connected: true, credential: { status: 'ready' } } });
     expect(await client.callTool({ name: 'list_claude_models', arguments: {} })).toMatchObject({ structuredContent: { models: [{ id: model.id, maxTokens: model.max_tokens }] } });
@@ -291,16 +291,56 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     };
   };
 
+  it('authenticates maintenance and counts dormant keys and expired sessions without deleting them', async () => {
+    const a = await linked('report-only');
+    const identity = await runtime.auth.store.verifyAccessToken(a.tokens.access_token);
+    const id = String(identity.extra?.connectionId);
+    const client = await connectMcp(a.tokens.access_token);
+    const secret = randomUUID();
+    const sweep = (token = '', method = 'GET') => auditedFetch(origin + '/api/maintenance', {
+      method, headers: { Authorization: 'Bearer ' + token },
+    });
+    const previous = currentApp;
+    try {
+      expect((await sweep(secret)).status).toBe(401);
+      currentApp = createApp({ claude: runtime, cronSecret: secret });
+      expect((await sweep()).status).toBe(401);
+      expect((await sweep(a.tokens.access_token)).status).toBe(401);
+      expect((await sweep(secret, 'HEAD')).status).toBe(401);
+      await database.query("UPDATE relay_connections SET last_activity_at=now()-interval '40 days' WHERE id=$1", [id]);
+      await database.query("UPDATE relay_credentials SET validated_at=now()-interval '40 days' WHERE owner_id=$1", [id]);
+      await database.query("UPDATE relay_management_sessions SET expires_at=now()-interval '1 day' WHERE connection_id=$1", [id]);
+      const snapshot = () => database.query(`SELECT last_activity_at,validated_at,k.ciphertext IS NOT NULL AS present,
+        m.expires_at FROM relay_connections c JOIN relay_credentials k ON k.owner_id=c.id
+        JOIN relay_management_sessions m ON m.connection_id=c.id WHERE c.id=$1`, [id]);
+      const old = await snapshot();
+      const check = await sweep(secret);
+      expect(check.status).toBe(200);
+      const report = await check.json();
+      expect(report).toMatchObject({ mode: 'report', days: 30, counts: { connections: 1 } });
+      expect(JSON.stringify(report)).not.toContain(id);
+      expect((await snapshot()).rows).toEqual(old.rows);
+      const status = await readStatus(client);
+      expect(status).toMatchObject({ relay: { lifecycle: { mode: 'report', last_sweep_at: expect.any(String) } } });
+      expect((await snapshot()).rows).toEqual(old.rows);
+      await client.callTool({ name: 'list_claude_models', arguments: {} });
+      expect((await snapshot()).rows[0]!.last_activity_at.getTime()).toBeGreaterThan(old.rows[0]!.last_activity_at.getTime());
+      expect(await (await sweep(secret)).json()).toMatchObject({ counts: { connections: 0 } });
+      expect((await database.query('SELECT 1 FROM relay_maintenance')).rowCount).toBe(1);
+    } finally { currentApp = previous; }
+  });
+
   it('reports a passive, masked snapshot with separate browser and access lifetimes', async () => {
     const connection = await linked('passive');
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M20', version: '0.20.0', claude_configured: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M21', version: '0.21.0', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
       connected: true, relay: {
-        version: '0.20.0',
+        version: '0.21.0', lifecycle: { mode: 'report', inactivity_days: 30, eligible_at: expect.any(String) },
+        execution: { background_jobs: true },
         cad: { ready: true, cube_check: { triangle_count: 12, volume_mm3: 8000 },
           clearance: { ready: true, provider_calls: 0, sample: { gap_mm: 2, collision: true } },
           motion: { ready: true, provider_calls: 0 }, assembly: { ready: true, provider_calls: 0 },
@@ -311,6 +351,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
           'evidence_requests', 'revision_review', 'execution_receipts', 'openscad_generation', 'validated_binary_stl',
           'targeted_revision', 'cad_clearance', 'cad_motion', 'cad_assembly', 'cad_print', 'cad_visualization', 'cad_correction']),
         tool_requirements: {
+          background_jobs: { start: 'start_relay_job', get: 'get_relay_job', cancel: 'cancel_relay_job',
+            result_retention_hours: 168, tools: expect.arrayContaining(['ask_claude','generate_cad','inspect_cad']) },
           cad_correction: { tool: 'generate_cad', argument: 'correction',
             fields: expect.arrayContaining(['authorized', 'units', 'part', 'targets', 'companions', 'frame',
               'transforms', 'motion', 'rules', 'required_gap_mm', 'profile', 'wall_probes']),

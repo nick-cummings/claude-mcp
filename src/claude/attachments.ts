@@ -23,7 +23,17 @@ export type AttachmentReceipt = {
   limitation?: string;
   geometry?: GeometrySummary;
 };
-export type AttachmentOptions = { publicOrigin?: string; downloader?: Downloader; signal?: AbortSignal };
+// Set only by the worker after authenticated decryption. A snapshot can
+// never fall back to a network request or a refreshed private URL.
+export class AttachmentSnapshot {
+  constructor(private readonly contents: string[]) {}
+  read(index: string) {
+    const value = this.contents[Number(index)];
+    if (value === undefined) throw new AttachmentError('INVALID_FILE_REFERENCE');
+    return Buffer.from(value, 'base64');
+  }
+}
+export type AttachmentOptions = { publicOrigin?: string; downloader?: Downloader | AttachmentSnapshot; signal?: AbortSignal };
 
 // First-party Messages limits, checked against the official vision guide.
 // https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
@@ -273,11 +283,15 @@ export async function readAttachment(file: FileReference, options: AttachmentOpt
   options.signal?.throwIfAborted();
   let bytes: Buffer;
   try {
-    validateDownloadUrl(file.download_url, options.publicOrigin);
-    bytes = await (options.downloader ?? downloadFile)(file.download_url, {
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}), maxBytes,
-    });
+    if (options.downloader instanceof AttachmentSnapshot) {
+      bytes = options.downloader.read(file.download_url);
+    } else {
+      validateDownloadUrl(file.download_url, options.publicOrigin);
+      bytes = await (options.downloader ?? downloadFile)(file.download_url, {
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}), maxBytes,
+      });
+    }
   } catch (error) {
     const code = error instanceof ProbeError && Object.hasOwn(messages, error.code) ? error.code as AttachmentErrorCode : 'DOWNLOAD_FAILED';
     throw new AttachmentError(code);

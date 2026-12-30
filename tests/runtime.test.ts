@@ -29,6 +29,24 @@ describe('deployment configuration boundaries', () => {
     expect(configured?.runtime.origin).toBe('http://127.0.0.1:3000');
     await configured?.database.end();
   });
+  it.each([undefined, 'too-short', 'a'.repeat(24)])('gates production submissions on maintenance configuration (%#)', async secret => {
+    const configured = runtimeFromEnvironment({
+      VERCEL_ENV: 'production', ...(secret ? { CRON_SECRET: secret } : {}),
+      DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1/test',
+      CLAUDE_PUBLIC_ORIGIN: 'https://relay.example.test',
+      CREDENTIAL_ENCRYPTION_KEY_ID: 'test',
+      CREDENTIAL_ENCRYPTION_KEYS: JSON.stringify({ test: Buffer.alloc(32, 9).toString('base64') }),
+    })!;
+    try {
+      expect(configured.runtime.jobs.accepting).toBe(secret?.length === 24);
+      if (!configured.runtime.jobs.accepting) {
+        const id = crypto.randomUUID();
+        const response = await configured.runtime.jobs.start({ owner: 'test', grant: 'test', id },
+          { job_id: id, tool: 'ask_claude', arguments_json: '{}' }, {}, performance.now());
+        expect(response.structuredContent).toMatchObject({ error: 'JOB_MAINTENANCE_UNAVAILABLE' });
+      }
+    } finally { await configured.database.end(); }
+  });
   it('prefers the explicit relay origin and accepts zero for validation on every use', async () => {
     const configured = runtimeFromEnvironment({
       DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1/test',

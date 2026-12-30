@@ -13,6 +13,7 @@ import { createApp } from '../src/app.js';
 import { AUTH_SCOPES, authUrls } from '../src/auth/index.js';
 import { ProbeError, type Downloader } from '../src/download.js';
 import { getFixture } from '../src/fixtures.js';
+import { JobStore } from '../src/jobs/store.js';
 import { createRuntime, migrateDatabase, type ClaudeRuntime } from '../src/runtime.js';
 import { deferred, ENCRYPTION_KEY } from './credentials-fixtures.js';
 
@@ -215,11 +216,19 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
     expect(tools.map(tool => tool.name).sort()).toEqual([
-      'ask_claude', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'check_cad_print',
-      'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models',
-      'visualize_cad_assembly',
+      'ask_claude', 'cancel_relay_job', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'check_cad_print',
+      'estimate_claude_request', 'generate_cad', 'get_connection_status', 'get_relay_job', 'inspect_cad',
+      'list_claude_models', 'start_relay_job', 'visualize_cad_assembly',
     ]);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
+    const start = tools.find(candidate => candidate.name === 'start_relay_job')!;
+    expect(start._meta).toEqual(tool._meta);
+    expect(start.inputSchema.required?.slice().sort()).toEqual(['arguments_json', 'job_id', 'tool']);
+    expect(start.inputSchema.properties).toMatchObject({
+      tool: { enum: expect.arrayContaining(['ask_claude', 'estimate_claude_request', 'generate_cad', 'inspect_cad',
+        'check_cad_clearance', 'check_cad_motion', 'check_cad_assembly', 'check_cad_print', 'visualize_cad_assembly']) },
+      arguments_json: { type: 'string' }, files: { type: 'array' },
+    });
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
     expect(generation.inputSchema.required).not.toContain('preview');
@@ -394,6 +403,278 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
 
   const inspect = (client: Client, ref: FileReference, options: Record<string, unknown> = {}) =>
     client.callTool({ name: 'inspect_cad', arguments: { files: [ref], ...options } });
+
+  const startJob = (client: Client, args: Record<string, unknown>) =>
+    client.callTool({ name: 'start_relay_job', arguments: args });
+  const readJob = (client: Client, job_id: string, options: { include_result?: boolean } = {}) =>
+    client.callTool({ name: 'get_relay_job', arguments: { job_id, ...options } });
+  const cancelJob = (client: Client, job_id: string) =>
+    client.callTool({ name: 'cancel_relay_job', arguments: { job_id } });
+  async function finishedJob(client: Client, job_id: string) {
+    return vi.waitFor(async () => {
+      const reply = await readJob(client, job_id);
+      expect(reply.structuredContent).toMatchObject({ job: {
+        job_id, state: expect.stringMatching(/^(completed|failed|cancelled|unknown)$/),
+      } });
+      return reply;
+    }, { timeout: 12_000, interval: 50 });
+  }
+
+  const estimateJob = () => ({ job_id: randomUUID(), tool: 'estimate_claude_request', arguments_json: JSON.stringify({
+    model: model.id, messages: [{ role: 'user', content: 'Count these tokens.' }], max_output_tokens: 42,
+  }) });
+
+  it('returns a durable background estimate without starting inference or recounting on retrieval', async () => {
+    const a = await linked('job-estimate');
+    const client = await connect(a.tokens.access_token);
+    const args = estimateJob();
+    const before = providerRequests.length;
+    expect((await startJob(client, args)).isError).not.toBe(true);
+    const reply = await finishedJob(client, args.job_id);
+    expect(reply.structuredContent).toMatchObject({
+      job: { job_id: args.job_id, state: 'completed', inference: 'not_sent' },
+      estimate: { inputTokens: 5100, maxOutputTokens: 42 },
+      execution: { inference: 'not_sent', inference_attempts: 0 },
+    });
+    expect((await readJob(client, args.job_id)).content).toEqual(reply.content);
+    expect(providerRequests.slice(before)).toMatchObject([{ key: a.key, path: '/v1/messages/count_tokens' }]);
+  });
+
+  it.each(['cancellation', 'key rotation'])('blocks a pending background token count after %s', async action => {
+    const a = await linked('job-interrupted-estimate');
+    const client = await connect(a.tokens.access_token);
+    const args = estimateJob();
+    const paused = deferred(), release = deferred();
+    const realEstimate = runtime.provider.estimate.bind(runtime.provider);
+    const estimate = vi.spyOn(runtime.provider, 'estimate').mockImplementationOnce(async (...input) => {
+      paused.resolve();
+      await release.promise;
+      return realEstimate(...input);
+    });
+    const worker = vi.spyOn(runtime.jobs, 'work');
+    try {
+      expect((await startJob(client, args)).isError).not.toBe(true);
+      await paused.promise;
+      if (action === 'cancellation') {
+        expect((await cancelJob(client, args.job_id)).structuredContent).toMatchObject({
+          job: { state: 'cancelled', inference: 'not_sent' },
+        });
+      } else {
+        const replacement = await linked('job-replacement');
+        await runtime.saveConnectionKey(a.id, { apiKey: replacement.key });
+      }
+      const before = providerRequests.length;
+      release.resolve();
+      expect(worker).toHaveBeenCalledOnce();
+      await Promise.allSettled(worker.mock.results.map(result => result.value));
+      expect(providerRequests).toHaveLength(before);
+      const reply = await readJob(client, args.job_id);
+      if (action === 'cancellation') {
+        expect(reply.structuredContent).toMatchObject({ job: { state: 'cancelled', inference: 'not_sent' } });
+      } else {
+        expect(reply).toMatchObject({ isError: true, structuredContent: { error: 'JOB_NOT_FOUND' } });
+      }
+    } finally { release.resolve(); estimate.mockRestore(); worker.mockRestore(); }
+  });
+
+  it('deduplicates concurrent background submissions and returns one durable answer only to its owner', async () => {
+    const a = await linked('job-owner'), b = await linked('job-other');
+    const first = await connect(a.tokens.access_token), second = await connect(a.tokens.access_token);
+    const other = await connect(b.tokens.access_token);
+    const prompt = 'background-prompt-' + randomUUID();
+    canaries.add(prompt);
+    const request = { model: model.id, messages: [{ role: 'user', content: prompt }],
+      output_file: { file_name: 'async-report.txt' }, max_output_tokens: 200 };
+    const job_id = randomUUID();
+    const args = { job_id, tool: 'ask_claude', arguments_json: JSON.stringify(request) };
+    const started = deferred(), release = deferred();
+    const prior = app;
+    try {
+      intercept.set(a.key, async () => {
+        started.resolve();
+        await release.promise;
+        return messageStream(a.reply);
+      });
+      const starts = await Promise.all([startJob(first, args), startJob(second, args)]);
+      for (const reply of starts) {
+        expect(reply.isError).not.toBe(true);
+        expect(reply.structuredContent).toMatchObject({ job: {
+          job_id, tool: args.tool, state: expect.stringMatching(/^(queued|running)$/),
+          created_at: expect.any(String), expires_at: expect.any(String),
+        } });
+        expect(JSON.stringify(reply)).not.toContain(prompt);
+      }
+      await started.promise;
+      expect((await readJob(second, job_id)).structuredContent).toMatchObject({ job: { state: 'running' } });
+      const changed = JSON.stringify({ ...request, max_output_tokens: 201 });
+      expect(await startJob(first, { ...args, arguments_json: changed })).toMatchObject({
+        isError: true, structuredContent: { error: 'JOB_CONFLICT' },
+      });
+      for (const reply of [await readJob(other, job_id), await cancelJob(other, job_id)]) {
+        expect(reply).toMatchObject({ isError: true, structuredContent: { error: 'JOB_NOT_FOUND' } });
+        expect(reply.structuredContent).not.toHaveProperty('job');
+      }
+      await first.close();
+      release.resolve();
+      const done = await finishedJob(second, job_id);
+      expect(done.structuredContent).toMatchObject({
+        job: { state: 'completed', inference: 'response_received' },
+        text: a.reply, output_file: { file_name: 'async-report.txt', sha256: hash(Buffer.from(a.reply)) },
+        execution: { inference_attempts: 1, inference: 'response_received' },
+      });
+      expect(done.content).toMatchObject([{ type: 'text' }, { type: 'resource', resource: { text: a.reply } }]);
+      // A fresh app using only the same database and key ring can read the completed job.
+      const fresh = createRuntime({ database, origin, activeKeyId: 'test-v1',
+        encryptionKeys: { 'test-v1': ENCRYPTION_KEY }, fetch: transport });
+      app = createApp({ publicOrigin: origin, claude: fresh, downloader });
+      const status = await readJob(second, job_id, { include_result: false });
+      expect(status.structuredContent).toMatchObject({ job: { state: 'completed' } });
+      expect(status.content).toHaveLength(1);
+      expect(JSON.stringify(status)).not.toContain(a.reply);
+      expect((await startJob(second, args)).structuredContent).toMatchObject({ job: { job_id, state: 'completed' } });
+      expect((await readJob(second, job_id)).content).toEqual(done.content);
+      expect(await readJob(other, job_id)).toMatchObject({ isError: true, structuredContent: { error: 'JOB_NOT_FOUND' } });
+      expect(messageRequests(a.key)).toHaveLength(1);
+      expect(messageRequests(b.key)).toHaveLength(0);
+    } finally { release.resolve(); intercept.delete(a.key); app = prior; }
+  });
+
+  it('cancels stalled background inference and keeps its uncertain outcome without dispatching a retry', async () => {
+    const a = await linked('job-cancel');
+    const client = await connect(a.tokens.access_token);
+    const started = deferred(), stopped = deferred();
+    const job_id = randomUUID();
+    const args = { job_id, tool: 'ask_claude', arguments_json: JSON.stringify({
+      model: model.id, messages: [{ role: 'user', content: 'Wait for cancellation.' }], max_output_tokens: 100,
+    }) };
+    try {
+      intercept.set(a.key, async signal => {
+        signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+        started.resolve();
+        await stopped.promise;
+        throw new Error('Synthetic upstream aborted');
+      });
+      expect((await startJob(client, args)).isError).not.toBe(true);
+      await started.promise;
+      const cancelled = { job: { job_id, state: 'cancelled', inference: 'outcome_unknown' } };
+      expect((await cancelJob(client, job_id)).structuredContent).toMatchObject(cancelled);
+      await stopped.promise;
+      expect((await startJob(client, args)).structuredContent).toMatchObject(cancelled);
+      const retrieved = await readJob(client, job_id);
+      expect(retrieved.structuredContent).toMatchObject(cancelled);
+      expect(retrieved.content).toHaveLength(1);
+      expect(retrieved.structuredContent).not.toHaveProperty('text');
+      expect(messageRequests(a.key)).toHaveLength(1);
+    } finally { stopped.resolve(); intercept.delete(a.key); }
+  });
+
+  it('delivers background CAD resources with their original digests without refetching expiring files', async () => {
+    const a = await linked('job-inspection');
+    const client = await connect(a.tokens.access_token);
+    const cube = getFixture('cube.stl')!.data;
+    const ref = file(cube, 'job-' + randomUUID() + '.stl', 'model/stl');
+    const before = providerRequests.length;
+    const job_id = randomUUID();
+    const args = { job_id, tool: 'inspect_cad', files: [ref],
+      arguments_json: JSON.stringify({ units: 'mm', expected_sha256: hash(cube), output_name: 'job-cube' }) };
+    expect((await startJob(client, args)).isError).not.toBe(true);
+    files.delete(ref.download_url);
+    const done = await finishedJob(client, job_id);
+    expect(done.structuredContent).toMatchObject({ job: { state: 'completed', inference: 'not_sent' } });
+    const { data, images } = readInspection(done);
+    expect(data.mesh.sha256).toBe(hash(cube));
+    expect(images).toHaveLength(1);
+    expect((await readJob(client, job_id)).content).toEqual(done.content);
+    expect(downloads.filter(d => d.url === ref.download_url)).toHaveLength(1);
+    // A direct upload supplies a fresh signed URL and file ID each time.
+    const upload = (bytes: Buffer) => startJob(client, { ...args, files: [file(bytes, ref.file_name, ref.mime_type)] });
+    expect((await upload(cube)).structuredContent).toMatchObject({ job: { job_id, state: 'completed' } });
+    const changed = Buffer.from(cube);
+    changed.write('changed header');
+    expect(await upload(changed)).toMatchObject({ isError: true, structuredContent: { error: 'JOB_CONFLICT' } });
+    expect((await readJob(client, job_id)).content).toEqual(done.content);
+    expect(providerRequests.length).toBe(before);
+  });
+
+  it('resumes background CAD rendering from an encrypted checkpoint after losing the worker before delivery', async () => {
+    const a = await linked('job-checkpoint');
+    const client = await connect(a.tokens.access_token);
+    const job_id = randomUUID();
+    const source = 'cube(20); // response-' + randomUUID();
+    const description = 'Make a 20 mm cube. Request ' + randomUUID();
+    credentials.get(a.key)!.reply = source;
+    canaries.add(source); canaries.add(description);
+    // Simulate losing the worker's final database write after the provider
+    // reply has been saved. No live worker should reclaim this lease yet.
+    const finish = vi.spyOn(JobStore.prototype, 'finish').mockResolvedValueOnce(undefined);
+    const prior = app;
+    try {
+      const args = { job_id, tool: 'generate_cad', arguments_json: JSON.stringify({ ...cadArgs, description }) };
+      expect((await startJob(client, args)).isError).not.toBe(true);
+      await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce(), { timeout: 12_000 });
+      finish.mockRestore();
+      const row = async () => (await database.query(
+        'SELECT state,inference,input,checkpoint,output FROM relay_jobs WHERE owner_id=$1 AND job_id=$2', [a.id, job_id],
+      )).rows[0];
+      const pending = await row();
+      expect(pending).toMatchObject({ state: 'running', inference: 'response_received',
+        input: expect.any(String), checkpoint: expect.any(String), output: null });
+      for (const value of [description, source, a.key]) expect(JSON.stringify(pending)).not.toContain(value);
+      expect(messageRequests(a.key)).toHaveLength(1);
+      const fresh = createRuntime({ database, origin, activeKeyId: 'test-v1',
+        encryptionKeys: { 'test-v1': ENCRYPTION_KEY }, fetch: transport });
+      app = createApp({ publicOrigin: origin, claude: fresh, downloader });
+      await database.query("UPDATE relay_jobs SET lease_until=now()-interval '1 minute' WHERE owner_id=$1 AND job_id=$2", [a.id, job_id]);
+      const before = providerRequests.length;
+      const resumed = await finishedJob(client, job_id);
+      expect(resumed.structuredContent).toMatchObject({
+        job: { state: 'completed', inference: 'response_received' }, status: 'validated',
+        execution: { inference: 'response_received', inference_attempts: 1 },
+        artifacts: [{ sha256: hash(Buffer.from(source)) }, { mime_type: 'model/stl' }],
+      });
+      expect(resumed.content).toMatchObject([{ type: 'text' }, { resource: { text: source } }, { type: 'resource' }]);
+      expect(await row()).toMatchObject({ input: null, checkpoint: null, output: expect.any(String) });
+      expect(providerRequests.length).toBe(before);
+      expect(messageRequests(a.key)).toHaveLength(1);
+    } finally { finish.mockRestore(); app = prior; }
+  });
+
+  it('preserves the original failure receipt when a background CAD candidate misses its bounds', async () => {
+    const a = await linked('job-rejection');
+    const client = await connect(a.tokens.access_token);
+    credentials.get(a.key)!.reply = 'cube(21);';
+    const job_id = randomUUID();
+    const args = { job_id, tool: 'generate_cad', arguments_json: JSON.stringify(cadArgs) };
+    expect((await startJob(client, args)).isError).not.toBe(true);
+    const failed = await finishedJob(client, job_id);
+    expect(failed).toMatchObject({ isError: true, structuredContent: {
+      job: { state: 'failed', inference: 'response_received' }, status: 'failed', error: 'CAD_BOUNDS_MISMATCH',
+      execution: { inference_attempts: 1, inference: 'response_received' }, usage: { outputTokens: 9 },
+    } });
+    expect(failed.content).toHaveLength(1);
+    expect(failed.structuredContent).not.toHaveProperty('artifacts');
+    expect((await startJob(client, args)).structuredContent).toMatchObject({ job: { state: 'failed' } });
+    expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  it('rejects malformed and nested background arguments before download or inference and leaves foreground calls unchanged', async () => {
+    const a = await linked('job-invalid');
+    const client = await connect(a.tokens.access_token);
+    const ref = file(Buffer.from('Example file'), 'test-job-input.txt', 'text/plain');
+    const invalid = { model: model.id, messages: [{ role: 'user', content: 'Example' }], files: [ref] };
+    const before = providerRequests.length, reads = downloads.length;
+    for (const arguments_json of ['{', 'null', '[]', '{}', JSON.stringify(invalid)]) {
+      const job_id = randomUUID();
+      const reply = await startJob(client, { job_id, tool: 'ask_claude', arguments_json });
+      expect(reply).toMatchObject({ isError: true, structuredContent: { error: 'JOB_INPUT_INVALID' } });
+      expect(await readJob(client, job_id)).toMatchObject({ isError: true, structuredContent: { error: 'JOB_NOT_FOUND' } });
+    }
+    expect(providerRequests.length).toBe(before);
+    expect(downloads.length).toBe(reads);
+    const reply = await ask(client);
+    expect(reply.structuredContent).not.toHaveProperty('job');
+    expect(reply.structuredContent).toMatchObject({ text: a.reply, execution: { inference_attempts: 1 } });
+  });
 
   function clearanceFixture() {
     const cube = getFixture('cube.stl')!.data;

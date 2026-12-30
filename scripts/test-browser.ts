@@ -143,13 +143,19 @@ try {
   assert.deepEqual((await mcpA.listTools()).tools.map(tool => tool.name), [
     'get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude',
     'generate_cad', 'inspect_cad', 'check_cad_clearance', 'check_cad_motion', 'check_cad_assembly', 'check_cad_print',
-    'visualize_cad_assembly',
+    'visualize_cad_assembly', 'start_relay_job', 'get_relay_job', 'cancel_relay_job',
   ]);
   const statusA = await mcpA.callTool({ name: 'get_connection_status', arguments: {} });
   assert.equal((structured(statusA).credential as { status?: string })?.status, 'ready');
-  const { cad } = structured(statusA).relay as {
+  const { cad, lifecycle, tool_requirements } = structured(statusA).relay as {
+    lifecycle: { mode: string; inactivity_days: number };
+    tool_requirements: { background_jobs: { accepting: boolean; result_retention_hours: number } };
     cad: Record<'clearance' | 'motion' | 'assembly' | 'print' | 'visualization', { ready: boolean }>;
   };
+  assert.equal(lifecycle.mode, 'report');
+  assert.equal(lifecycle.inactivity_days, 30);
+  assert.equal(tool_requirements.background_jobs.accepting, true);
+  assert.equal(tool_requirements.background_jobs.result_retention_hours, 168);
   assert.equal(cad.clearance.ready, true);
   assert.equal(cad.motion.ready, true);
   assert.equal(cad.assembly.ready, true);
@@ -163,6 +169,10 @@ try {
   await page.locator('#key-status').filter({ hasText: 'AAAA' }).waitFor();
   assert.equal(await keyInput.inputValue(), '');
   assert(!await page.content().then(html => html.includes(keyA)));
+  const disclosure = await page.locator('body').innerText();
+  assert(disclosure.includes('keep encrypted results for seven days'));
+  assert(disclosure.includes('It never deletes a saved key or session.'));
+  checks.push('Connection settings match the report-only policy and seven-day job expiry in MCP');
   await mkdir('.test-artifacts', { recursive: true });
   await page.screenshot({ path: '.test-artifacts/connection-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });

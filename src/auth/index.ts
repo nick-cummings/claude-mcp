@@ -79,7 +79,7 @@ export function createAuth(options: CreateAuthOptions) {
 }
 
 export type Auth = ReturnType<typeof createAuth>;
-export type AuthenticatedConnection = { connectionId: string; clientId: string; scopes: string[]; grantStatus: () => Promise<GrantStatus> };
+export type AuthenticatedConnection = { connectionId: string; grantId: string; clientId: string; scopes: string[]; grantStatus: () => Promise<GrantStatus> };
 
 class McpAccessError extends Error {
   readonly headers: Headers;
@@ -101,7 +101,7 @@ export function createMcpAccessVerifier(auth: Auth) {
       const { expiresAt } = info;
       if (typeof grantId !== 'string' || !expiresAt) throw new InvalidTokenError('Missing grant metadata.');
       return {
-        connectionId, clientId: info.clientId, scopes: info.scopes,
+        connectionId, grantId, clientId: info.clientId, scopes: info.scopes,
         grantStatus: () => auth.store.grantStatus(connectionId, grantId, expiresAt),
       };
     } catch (error) {

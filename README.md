@@ -1,9 +1,11 @@
 # Claude MCP
 
 A small MCP server that lets ChatGPT collaborate with Claude through the
-Anthropic API. **Connect with an API key; no account, email, or password.** The
-server encrypts that key for one connection and returns separate OAuth tokens
-to ChatGPT. It does not save prompts, responses, projects, or model files.
+Anthropic API. **Connect with an API key.** The server encrypts the key for
+one connection and returns separate OAuth tokens to ChatGPT. Foreground
+calls keep prompts, answers and files in request memory. An explicitly
+requested [background job](docs/M21-INFRASTRUCTURE.md) stores encrypted
+input and results temporarily so you can retrieve them later.
 
 The production relay is available at
 [claude-mcp-plum.vercel.app/claude/mcp](https://claude-mcp-plum.vercel.app/claude/mcp)
@@ -33,7 +35,8 @@ Its earlier native file tests are recorded in [COMPATIBILITY.md](docs/COMPATIBIL
 There is one setup page. No registration, password, email verification, or
 password recovery is involved. OAuth remains the protocol for native ChatGPT
 connections. Authorization codes and access tokens have normal protocol
-lifetimes; the connection has no trial window or automatic dormant cutoff.
+lifetimes. The default maintenance policy reports idle connections without
+deleting them.
 
 A fresh OAuth authorization creates a distinct connection. Existing grants
 refresh without requiring key entry. The browser that completed setup can open
@@ -54,6 +57,7 @@ remains flagged. Metadata and synthetic tests do not clear browser reputation.
 | `/claude/mcp` | Connection OAuth bearer token | Claude status, model metadata, text and file-informed collaboration |
 | `/connect` | Browser-bound pending authorization | API-key enrollment and explicit connection approval |
 | `/connection` | Connection-management browser session | Masked status, validated key replacement, and deletion |
+| `/api/maintenance` | Scheduled GET with dedicated cron bearer secret | Report dormant connections, purge expired jobs and recover eligible work |
 | `/api/auth/oauth2/*` | Standard OAuth endpoints | Public-client registration, authorize, token, revoke |
 
 Public probe mode does not make the Claude relay public. Missing or invalid relay
@@ -76,9 +80,12 @@ inference check.
 | `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
 | `check_cad_print` | One or more STL `files`, named `parts`, `units`, printer and material `profile`, optional `wall_probes` and assembly inputs | Individual print checks and assembly gaps with tolerance allowances. No provider call |
 | `visualize_cad_assembly` | Assembly inputs plus optional `focus`, `view`, `animation`, `surface_tolerance_mm` and `output_name` | All pair results, an annotated PNG and an optional animated GIF of the selected motion. No provider call |
+| `start_relay_job` | Fresh UUID v4 `job_id`, `tool`, `arguments_json`, optional native `files` | Queue one authorized operation and retain an encrypted snapshot |
+| `get_relay_job` | `job_id`, optional `include_result` | Poll or resume eligible work, retrieve saved results and files |
+| `cancel_relay_job` | `job_id` | Cancel unfinished work. A dispatched inference can still incur a charge |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
-the new question. The server does not keep a discussion transcript. For example:
+the new question. Each discussion relies on caller-supplied history.
 
 ```json
 {
@@ -106,7 +113,13 @@ avoid an automatic retry. An explicit new call can be billed separately.
 The Production connection reports the active deadline under `relay.execution`.
 The current relay budget is 295 seconds, leaving five seconds for cleanup
 within the project's 300-second function duration. Clients may stop sooner.
-Close the active HTTP request to stop local work. No background job is retained.
+Closing a foreground request signals cancellation. To retrieve work later,
+explicitly request a [background job](docs/M21-INFRASTRUCTURE.md).
+Generate and save a fresh UUID v4 before calling `start_relay_job`. Pass the
+chosen tool's arguments as JSON and native files separately. Use `get_relay_job`
+with the same ID after a disconnect. A completed result is available for
+seven days unless access is revoked or the key is changed. Cancelling
+requires `cancel_relay_job`. Never use a new job ID to recover a lost reply.
 
 ### Context and cost
 
@@ -315,7 +328,9 @@ original until you decide whether to adopt the change.
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
 credential status, timestamps, latest sanitized provider error category, public OAuth client metadata, and hashed
-codes/tokens/browser-session capabilities. Requests and responses are not stored.
+codes/tokens/browser-session capabilities. Only explicit jobs store encrypted
+request and result content. The job ID remains reserved after expiry to
+prevent replay until the grant or connection is revoked.
 Encryption uses the existing versioned AES-256-GCM key ring, with connection and
 credential revision bound to the authenticated ciphertext.
 
@@ -329,8 +344,10 @@ Successful provider use updates validation and usage timestamps. After 24 hours
 without successful validation, the next provider operation first checks Models
 metadata. Operators can configure that cadence. A definite provider 401 marks
 that key revision as needing attention; rate limits, billing errors, permission
-errors, and outages are distinct. There is no background validator, automatic key
-expiry, or 30-day deletion policy. Dormant cleanup is deferred.
+errors, and outages are distinct. [Maintenance](docs/M21-INFRASTRUCTURE.md#maintenance-policy)
+reports inactivity after 30 days by default. It leaves credentials and
+sessions intact. Job expiry runs separately, including in report mode.
+Read `relay.lifecycle` in connection status for the policy and last run.
 
 ## Configuration and local development
 
@@ -345,7 +362,10 @@ chat, tool arguments, OAuth client-secret fields, or source control.
 | `CLAUDE_PUBLIC_ORIGIN` | HTTPS origin with no path, query, or fragment; loopback HTTP allowed locally | Yes, or legacy `BETTER_AUTH_URL` alias |
 | `CREDENTIAL_ENCRYPTION_KEYS` | JSON object mapping key IDs to standard base64 encodings of exactly 32 bytes | Yes |
 | `CREDENTIAL_ENCRYPTION_KEY_ID` | An exact key ID present in that map | Yes |
-| `CLAUDE_KEY_REVALIDATION_HOURS` | Nonnegative number; default `24`, `0` validates on every use | Optional |
+| `CLAUDE_KEY_REVALIDATION_HOURS` | Nonnegative number. Default `24`, `0` validates on every use | Optional |
+| `CRON_SECRET` | Dedicated random bearer secret of at least 24 characters for daily maintenance | Required for scheduled maintenance |
+| `RELAY_CLEANUP_MODE` | `report` by default. `delete` permanently removes eligible connections and expired sessions | Optional |
+| `RELAY_INACTIVITY_DAYS` | Positive whole days. Reports default to `30` | Required for deletion |
 
 Existing preview settings continue to work: `BETTER_AUTH_URL` supplies the origin
 if the new name is absent. `BETTER_AUTH_SECRET` is no longer required or used.
@@ -426,6 +446,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M18 print profiles and assembly tolerances](docs/M18-PRINT.md)
 - [M19 visual collision reports and animated assemblies](docs/M19-VISUALIZATION.md)
 - [M20 measured corrections and regression checks](docs/M20-CORRECTION.md)
+- [M21 connection maintenance and resumable jobs](docs/M21-INFRASTRUCTURE.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

@@ -271,9 +271,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('durable accountless OAut
   it('resolves a token to exactly one connection and stores only its hash', async () => {
     const e = await tokens();
     const identity = await createMcpAccessVerifier(auth)(new Request(auth.urls.resource, { headers: { Authorization: `Bearer ${e.tokens.access_token}` } }));
-    expect(identity).toEqual({ connectionId: e.connectionId, clientId: e.client.client_id, scopes: [...AUTH_SCOPES], grantStatus: expect.any(Function) });
-    const stored = await database.query('SELECT token_hash,expires_at FROM relay_oauth_tokens WHERE token_hash=$1', [digest(e.tokens.access_token)]);
+    const stored = await database.query('SELECT grant_id,token_hash,expires_at FROM relay_oauth_tokens WHERE token_hash=$1', [digest(e.tokens.access_token)]);
     expect(stored.rowCount).toBe(1);
+    expect(identity).toEqual({ connectionId: e.connectionId, grantId: stored.rows[0].grant_id,
+      clientId: e.client.client_id, scopes: [...AUTH_SCOPES], grantStatus: expect.any(Function) });
     expect(stored.rows[0]?.token_hash).not.toBe(e.tokens.access_token);
     expect((await database.query('SELECT last_used_at FROM relay_credentials WHERE owner_id=$1', [e.connectionId])).rows[0]?.last_used_at).toBeNull();
   });

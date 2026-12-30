@@ -1,7 +1,11 @@
 # M9 · Long requests and failure recovery
 
-The relay processes each tool call in the foreground. It keeps no job history,
-response cache or stored model files. Use the existing tool arguments.
+This guide describes the M9 foreground behavior. [M21](M21-INFRASTRUCTURE.md)
+adds a separate opt-in job path with encrypted storage, cancellation and
+recovery. The original tools continue to run in the foreground.
+
+For foreground calls, the relay processes each request immediately. It
+keeps no job history, response cache or stored model files for those calls.
 `get_connection_status` reports the active policy under `relay.execution`.
 
 ## Reading a receipt
@@ -80,8 +84,6 @@ estimate and a small Haiku request. Compare attempts, stages and stop reason.
 Test pre-dispatch rejection without sending a second inference. Check the
 connection afterward. Keep native results separate from local measurements.
 
-There is no measured ChatGPT timeout threshold or repeated failure of normal
-workloads to justify a job service. Revisit resumable jobs if production
-measurements show useful work regularly exceeds a client or host limit.
-That design would need explicit retention, ownership, cancellation and
-replay semantics.
+These measurements did not establish a ChatGPT timeout threshold. See
+[M21 worker recovery](M21-INFRASTRUCTURE.md#worker-recovery) for the later
+job design, including how to handle lost results without repeating inference.
