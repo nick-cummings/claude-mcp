@@ -10,7 +10,7 @@ const bounds = { kind: 'stl_summary', attachment: 3, detail: 'The outer bounds s
 const missing = { kind: 'missing', attachment: null, detail: 'No printed part measurements.' };
 const row = { id: 1, status: 'satisfied', evidence: [source] };
 const finding = { severity: 'high', issue: 'Bore center is displaced.', evidence: [source], suggested_fix: 'Remove the translation.' };
-const report = { summary: 'Nominal diameter matches.', requirements: [row], findings: [], limitations: [] };
+const report = { summary: 'Nominal diameter matches.', requirements: [row], findings: [], limitations: [], evidence_requests: [] };
 const validate = (value: unknown, count = 1) => validateReview(JSON.stringify(value), 'end_turn', count, files);
 
 describe('independent review validation', () => {
@@ -26,7 +26,7 @@ describe('independent review validation', () => {
       attachments: [{ attachment: 1, kind: 'source' }, { attachment: 2, kind: 'visual_observation' }, { attachment: 3, kind: 'stl_summary' }],
     });
     expect(reviewFormat).toMatchObject({ type: 'json_schema', schema: {
-      type: 'object', additionalProperties: false, required: ['summary', 'requirements', 'findings', 'limitations'],
+      type: 'object', additionalProperties: false, required: ['summary', 'requirements', 'findings', 'limitations', 'evidence_requests'],
     } });
   });
 
@@ -96,5 +96,66 @@ describe('independent review validation', () => {
       model: 'test', messages: [{ role: 'user', content: 'Review' }], maxTokens: 100, independentReview: true,
     })).rejects.toMatchObject({ code: 'CLAUDE_UNAVAILABLE' });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('missing evidence requests', () => {
+  const unknown = { id: 1, status: 'unverified', evidence: [missing] };
+  const request = { id: 7, requirement_ids: [1], kind: 'measurement', needed: 'Printed bore diameter in mm', reason: 'Check physical fit.' };
+  const pending = { ...report, requirements: [unknown], evidence_requests: [request] };
+
+  it('publishes only descriptive fields in the structured output contract', () => {
+    expect(reviewFormat.schema).toMatchObject({ properties: { evidence_requests: {
+      type: 'array', items: { additionalProperties: false, required: ['id', 'requirement_ids', 'kind', 'needed', 'reason'] },
+    } } });
+  });
+
+  it.each(['clarification', 'measurement', 'source', 'image', 'stl_summary'])('accepts a %s request with a report-local ID', kind => {
+    const value = { ...pending, evidence_requests: [{ ...request, kind }] };
+    expect(validate(value)).toEqual({ status: 'valid', report: value });
+  });
+
+  it('supports shared evidence and multiple independent needs without relying on array order', () => {
+    const value = {
+      ...pending, requirements: [{ ...unknown, id: 2 }, { ...row, id: 3 }, unknown],
+      evidence_requests: [{ ...request, requirement_ids: [2, 1] },
+        { id: 2, kind: 'source', requirement_ids: [2], needed: 'Bore definition', reason: 'Compare nominal size.' }],
+    };
+    expect(validate(value, 3)).toEqual({ status: 'valid', report: value });
+  });
+
+  it('permits unverified requirements with no actionable request, without inventing one', () => {
+    const value = { ...pending, limitations: ['Measurement unavailable.'], evidence_requests: [] };
+    expect(validate(value)).toEqual({ status: 'valid', report: value });
+    expect(validate({ ...value, evidence_requests: undefined }).status).toBe('malformed');
+  });
+
+  it.each([
+    { id: 0 }, { id: 2.5 }, { id: '1' }, { id: Number.MAX_SAFE_INTEGER + 1 },
+    { requirement_ids: [] }, { requirement_ids: [1, 1] }, { requirement_ids: [1, 2] },
+    { requirement_ids: [0] }, { requirement_ids: [1.5] }, { requirement_ids: ['1'] },
+    { needed: '  ' }, { reason: '' }, { reason: null }, { kind: 'run_command' },
+    { kind: 'credentials' }, { url: 'https://example.invalid' }, { file_id: 'invented' },
+    { action: 'fetch' }, { approved: true }, { attachment: 1 },
+  ])('rejects malformed or executable fields %j', patch => {
+    const result = validate({ ...pending, evidence_requests: [{ ...request, ...patch }] });
+    expect(result).toMatchObject({ status: 'malformed' });
+    expect(result).not.toHaveProperty('report');
+  });
+
+  it.each(['satisfied', 'violated'])('rejects a mixed request that also targets a %s criterion', status => {
+    expect(validate({ ...pending, requirements: [unknown, { ...row, id: 2, status }],
+      evidence_requests: [{ ...request, requirement_ids: [1, 2] }] }, 2).status).toBe('malformed');
+  });
+
+  it('rejects duplicate request IDs even for disjoint targets', () => {
+    expect(validate({ ...pending, requirements: [unknown, { ...unknown, id: 2 }],
+      evidence_requests: [request, { ...request, requirement_ids: [2] }] }, 2).status).toBe('malformed');
+  });
+
+  it('does not return an actionable request for truncated JSON even when it parses', () => {
+    expect(validateReview(JSON.stringify(pending), 'max_tokens', 1, files)).toEqual({
+      status: 'incomplete', reason: expect.any(String),
+    });
   });
 });

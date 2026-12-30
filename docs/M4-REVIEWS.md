@@ -47,7 +47,7 @@ The relay returns no parsed report or downloadable file for failed reviews.
 It never fills missing fields, repairs JSON, retries the review's Messages call
 or switches models. Provider errors still use the usual tool error path.
 
-A valid report contains four fields.
+A valid report in M6 contains five fields.
 
 - `summary` gives the overall assessment.
 - `requirements` lists each one-based input `id` exactly once, with a status
@@ -55,6 +55,9 @@ A valid report contains four fields.
 - `findings` lists each `issue`, its `severity` (low, medium, high or critical),
   `evidence` and `suggested_fix`. An empty list is allowed.
 - `limitations` lists what the reviewer could not establish. It can be empty.
+- [`evidence_requests`](M6-EVIDENCE.md) lists specific evidence needed for
+  unverified requirements. It can be empty. The caller decides which requests
+  to approve, fulfill or decline within the original permissions.
 
 Each evidence item has a nonblank `detail`, a `kind` and an `attachment`.
 The index is the one-based receipt position in this call, even for duplicate

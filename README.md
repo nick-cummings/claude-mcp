@@ -111,6 +111,15 @@ against the supplied evidence yourself. An `incomplete` or `malformed` response
 keeps the visible answer and explains the failure. See the
 [M4 request example and report format](docs/M4-REVIEWS.md).
 
+### Missing evidence
+
+When Claude needs more evidence, a valid independent review can include
+`review.report.evidence_requests`. Each request says what would help, why
+it matters and which unverified requirements it concerns. Follow
+`review.evidence_handling` to approve, fulfill or decline each request within
+the original permissions. The relay never fetches evidence or initiates a
+second call on its own. See the [M6 example](docs/M6-EVIDENCE.md).
+
 ### Files
 
 M3 accepts multiple UTF-8 source/text files and PNG, JPEG, GIF or WebP images.
@@ -235,6 +244,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M3 source/image attachments and file return](docs/M3-ATTACHMENTS.md)
 - [M4 independent reviews](docs/M4-REVIEWS.md)
 - [M5 context, caching and cost estimates](docs/M5-CONTEXT.md)
+- [M6 requests for missing evidence](docs/M6-EVIDENCE.md)
 - [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
