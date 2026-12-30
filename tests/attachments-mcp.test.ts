@@ -5,13 +5,14 @@ import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import * as renderer from '../src/cad/render.js';
 import * as readiness from '../src/cad/readiness.js';
 import { createApp } from '../src/app.js';
 import { AUTH_SCOPES, authUrls } from '../src/auth/index.js';
 import { ProbeError, type Downloader } from '../src/download.js';
 import { getFixture } from '../src/fixtures.js';
 import { createRuntime, migrateDatabase, type ClaudeRuntime } from '../src/runtime.js';
-import { ENCRYPTION_KEY } from './credentials-fixtures.js';
+import { deferred, ENCRYPTION_KEY } from './credentials-fixtures.js';
 
 const model = { id: 'claude-attachments-test', type: 'model', display_name: 'Synthetic attachment model', max_tokens: 77777, max_input_tokens: 200000, lifecycle: 'active' };
 const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -50,6 +51,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
   const schema = `attachments_http_${randomUUID().replaceAll('-', '')}`;
   const clients: Client[] = [];
   const credentials = new Map<string, { reply: string; workspaceId?: string; stopReason?: string; measured?: SimulatedUsage }>();
+  const intercept = new Map<string, (signal: AbortSignal) => Response | Promise<Response>>();
   const providerRequests: ProviderRequest[] = [];
   const downloads: Array<{ url: string; maxBytes: number; publicOrigin?: string }> = [];
   const files = new Map<string, Buffer | Error>();
@@ -77,6 +79,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       const messages = body!.messages as ProviderMessage[];
       return json({ input_tokens: messages.at(-1)!.content.length === 2 ? 5000 : 5100 });
     }
+    if (url.pathname === '/v1/messages' && intercept.has(key)) return intercept.get(key)!(init!.signal!);
     if (url.pathname === '/v1/messages') return messageStream(credential.reply, credential.stopReason, credential.measured);
     throw new Error('Unexpected synthetic provider endpoint.');
   };
@@ -253,6 +256,148 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
   };
   const cad = (client: Client, args: Record<string, unknown> = {}) =>
     client.callTool({ name: 'generate_cad', arguments: { ...cadArgs, ...args } });
+
+  it('aborts a stalled stream at the deadline, reports unknown completion and recovers on a new request', async () => {
+    const a = await linked('deadline');
+    const client = await connect(a.tokens.access_token);
+    const canary = 'never-emit-' + randomUUID();
+    canaries.add(canary);
+    const prior = app;
+    const events: unknown[] = [];
+    let stopped = 0;
+    try {
+      // Receive headers and a partial response, then wait indefinitely for the rest.
+      intercept.set(a.key, signal => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: message_start\ndata: ' + JSON.stringify({
+            type: 'message_start', message: { ...model, role: 'assistant', content: [], id: canary, usage: {} },
+          }) + '\n\n'));
+          signal.addEventListener('abort', () => { stopped++; controller.error(new Error(canary)); }, { once: true });
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }));
+      app = createApp({ publicMode: true, publicOrigin: origin, claude: runtime, downloader, requestTimeoutMs: 400, onInterruption: event => events.push(event) });
+      const result = await ask(client, { output_file: { file_name: 'partial.txt' } });
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        error: 'RELAY_TIMEOUT', execution: { phase: 'inference', inference_attempts: 1, inference: 'outcome_unknown', retry: expect.stringMatching(/not repeat/i) },
+      } });
+      expect(JSON.stringify(result)).not.toContain(canary);
+      expect(result.content).toHaveLength(1);
+      expect(messageRequests(a.key)).toHaveLength(1);
+      expect(stopped).toBe(1);
+      expect(events).toEqual([{
+        event: 'relay_interrupted', code: 'RELAY_TIMEOUT', phase: 'inference',
+        elapsed_ms: expect.any(Number), inference_attempts: 1, inference: 'outcome_unknown',
+      }]);
+      expect(await runtime.vault.status(a.id)).not.toHaveProperty('lastProviderError');
+    } finally { intercept.delete(a.key); app = prior; }
+    const recovered = await ask(client);
+    expect(recovered.structuredContent).toMatchObject({
+      text: a.reply, execution: { inference_attempts: 1, inference: 'response_received', phase_ms: { inference: expect.any(Number) } },
+    });
+    expect(messageRequests(a.key)).toHaveLength(2);
+  });
+
+  it('scopes HTTP disconnect cancellation to the originating call even with identical JSON-RPC IDs', async () => {
+    const a = await linked('disconnect'), b = await linked('peer');
+    const first = deferred(), second = deferred(), stopped = deferred(), release = deferred();
+    const controller = new AbortController();
+    const prior = app;
+    const logged = deferred<unknown>();
+    app = createApp({ publicOrigin: origin, claude: runtime, onInterruption: event => logged.resolve(event) });
+    const body = rpcAsk(41, 'isolated-' + randomUUID(), 600);
+    try {
+      intercept.set(a.key, async signal => {
+        signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+        first.resolve();
+        await stopped.promise;
+        throw new Error('Synthetic upstream aborted');
+      });
+      intercept.set(b.key, async signal => {
+        second.resolve();
+        await release.promise;
+        if (signal.aborted) throw new Error('Peer unexpectedly cancelled');
+        return messageStream(b.reply);
+      });
+      const pending = localFetch(origin + '/claude/mcp', {
+        method: 'POST', signal: controller.signal, body: JSON.stringify(body),
+        headers: { Authorization: 'Bearer ' + a.tokens.access_token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      });
+      const peer = rawRpc(b.tokens.access_token, body);
+      await Promise.all([first.promise, second.promise]);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      await stopped.promise;
+      expect(await logged.promise).toMatchObject({ code: 'RELAY_CANCELLED', inference: 'outcome_unknown' });
+      release.resolve();
+      expect((await peer).json).toMatchObject({ id: 41, result: { structuredContent: { text: b.reply } } });
+      expect(messageRequests(a.key)).toHaveLength(1);
+      expect(messageRequests(b.key)).toHaveLength(1);
+      expect((await runtime.vault.status(a.id)).lastProviderError).toBeUndefined();
+    } finally {
+      controller.abort(); release.resolve(); stopped.resolve();
+      app = prior; intercept.delete(a.key); intercept.delete(b.key);
+    }
+  });
+
+  it('stops the current file and skips remaining attachments, model lookup and inference when the budget expires', async () => {
+    const a = await linked('download-timeout');
+    const client = await connect(a.tokens.access_token);
+    const refs = ['a', 'b'].map(name => file(Buffer.from('cube(1);'), name + '.scad', 'text/plain'));
+    const prior = app;
+    const blocked = vi.fn<Downloader>(async (_url, options) => {
+      await new Promise<void>(resolve => options.signal!.addEventListener('abort', () => resolve(), { once: true }));
+      return Buffer.from('too late');
+    });
+    try {
+      app = createApp({ publicOrigin: origin, claude: runtime, downloader: blocked, requestTimeoutMs: 300 });
+      const before = providerRequests.length;
+      const result = await ask(client, { files: refs });
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        error: 'RELAY_TIMEOUT', execution: { phase: 'attachments', inference_attempts: 0, inference: 'not_sent' },
+      } });
+      expect(blocked).toHaveBeenCalledOnce();
+      expect(blocked.mock.calls[0]![1].signal!.aborted).toBe(true);
+      expect(providerRequests).toHaveLength(before);
+      for (const ref of refs) expect(JSON.stringify(result)).not.toContain(ref.download_url);
+    } finally { app = prior; }
+  });
+
+  it('preserves the CAD inference receipt, aborts rendering and releases the worker slot on deadline', async () => {
+    const a = await linked('render-timeout');
+    const client = await connect(a.tokens.access_token);
+    credentials.get(a.key)!.reply = 'cube(20);';
+    await readiness.readyWorker();
+    const prior = app;
+    const render = vi.spyOn(renderer, 'render').mockImplementationOnce(async (_src, signal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      throw new renderer.CadError('CAD_CANCELLED');
+    });
+    try {
+      app = createApp({ publicOrigin: origin, claude: runtime, requestTimeoutMs: 500 });
+      const r = await cad(client);
+      expect(r).toMatchObject({ isError: true, structuredContent: { error: 'RELAY_TIMEOUT', status: 'failed',
+        usage: { outputTokens: 9 }, stop_reason: 'end_turn',
+        execution: { phase: 'render', inference: 'response_received', inference_attempts: 1 } } });
+      expect(r.content).toHaveLength(1);
+      expect(messageRequests(a.key)).toHaveLength(1);
+      expect(render).toHaveBeenCalledOnce();
+    } finally { app = prior; render.mockRestore(); }
+    credentials.get(a.key)!.reply = 'include <x.scad>';
+    expect(await cad(client)).toMatchObject({ structuredContent: { error: 'CAD_SOURCE_INVALID' } });
+  });
+
+  it('identifies an estimate as unbilled and measures the two count requests without starting inference', async () => {
+    const a = await linked('estimate-execution');
+    const client = await connect(a.tokens.access_token);
+    const r = await client.callTool({ name: 'estimate_claude_request', arguments: {
+      model: model.id, context: 'private', cache: '5m', messages: [{ role: 'user', content: 'fixture' }],
+    } });
+    expect(r.structuredContent).toMatchObject({ execution: {
+      inference_attempts: 0, inference: 'not_sent', phase_ms: { model_lookup: expect.any(Number), token_count: expect.any(Number) },
+    } });
+    expect(providerRequests.filter(req => req.key === a.key && req.path.endsWith('/count_tokens'))).toHaveLength(2);
+    expect(messageRequests(a.key)).toHaveLength(0);
+  });
 
   it('delivers exact UTF-8 and binary resources once per authorized generation, isolated from other connections', async () => {
     const a = await linked('cad-create'), b = await linked('cad-other');
@@ -871,6 +1016,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const result = await client.callTool({ name: 'ask_claude', arguments: { model: model.id, messages, system: 'Synthetic text-only review instructions.' } });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({
+      execution: expect.objectContaining({ inference_attempts: 1, inference: 'response_received', phase: 'delivery' }),
       cache: { requested: 'off', result: 'none', totalInputTokens: 12 },
       cost: { status: 'unavailable', reason: 'unknown_rates' },
       id: 'msg-attachments-test', model: model.id, text: connection.reply, stop_reason: 'end_turn', usage: { inputTokens: 12, outputTokens: 9, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 } });
@@ -1077,7 +1223,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     for (const request of requests) {
       expect(errors.find(reply => reply.id === request.id)).toEqual({ jsonrpc: '2.0', id: request.id, error: {
         code: -32603,
-        message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Send these calls separately or request smaller answers.',
+        message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Some calls may already have incurred charges. Do not repeat automatically.',
       } });
     }
     expect(aggregate.text).not.toContain(replyCanary);

@@ -61,7 +61,7 @@ export async function readLimitedBody(response: IncomingMessage, maxBytes: numbe
   return Buffer.concat(chunks, count);
 }
 
-export type Downloader = (url: string, options: { publicOrigin?: string; maxBytes: number }) => Promise<Buffer>;
+export type Downloader = (url: string, options: { publicOrigin?: string; maxBytes: number; signal?: AbortSignal }) => Promise<Buffer>;
 
 export function pinnedLookup(selected: LookupAddress): LookupFunction {
   return (_hostname, options, callback) => {
@@ -76,17 +76,19 @@ export function pinnedLookup(selected: LookupAddress): LookupFunction {
 export const downloadFile: Downloader = async (raw, options) => {
   const url = validateDownloadUrl(raw, options.publicOrigin);
   const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   try {
+    signal.throwIfAborted();
     const answers = await Promise.race([
       dnsLookup(url.hostname, { all: true, verbatim: true }),
-      new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new ProbeError('DOWNLOAD_TIMEOUT', 'The file download exceeded its time allowance.')), { once: true })),
+      new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new ProbeError('DOWNLOAD_TIMEOUT', 'The file download exceeded its time allowance.')), { once: true })),
     ]);
     if (!answers.length || answers.some(answer => !isPublicAddress(answer.address))) throw new ProbeError('UNSAFE_ADDRESS', 'The file hostname resolves to a non-public network address.');
     const selected = answers[0]!;
     return await new Promise<Buffer>((resolve, reject) => {
       const req = request(url, {
-        method: 'GET', signal: controller.signal, agent: false,
+        method: 'GET', signal, agent: false,
         headers: { Accept: '*/*', 'Accept-Encoding': 'identity', 'User-Agent': 'claude-mcp-file-probe/0.0.1' },
         // TLS still authenticates url.hostname; only the destination address is pinned.
         lookup: pinnedLookup(selected),

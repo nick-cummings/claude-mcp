@@ -9,6 +9,7 @@ import { authUrls, createMcpAccessVerifier, getProtectedResourceMetadata, type A
 import { mountAccountRoutes } from './account/routes.js';
 import { errorPage } from './account/pages.js';
 import { createClaudeServer, MAX_MCP_RESPONSE_BYTES, RELAY_VERSION } from './claude/server.js';
+import { PRODUCTION_DEADLINE_MS, type RequestScope } from './claude/execution.js';
 import { runtimeFromEnvironment, type ClaudeRuntime } from './runtime.js';
 
 export type AppOptions = {
@@ -16,6 +17,8 @@ export type AppOptions = {
   downloader?: Downloader;
   claude?: ClaudeRuntime;
   claudeConfigurationError?: boolean;
+  requestTimeoutMs?: number;
+  onInterruption?: RequestScope['onInterruption'];
 };
 
 function equalToken(actual: string | undefined, expected: string | undefined): boolean {
@@ -34,7 +37,7 @@ export function createApp(options: AppOptions = {}) {
     publicOrigin = url.origin;
   }
   const publicMode = options.publicMode === true;
-  const phase = options.claude ? 'M8' : 'M0';
+  const phase = options.claude ? 'M9' : 'M0';
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
   app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase, description: 'Claude file and text relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
@@ -51,10 +54,22 @@ export function createApp(options: AppOptions = {}) {
     mountAccountRoutes(app, runtime);
     const verifyAccess = createMcpAccessVerifier(runtime.auth);
     app.use('/claude/mcp', async (req, res, next) => {
+      // Include authentication and input parsing in the hosting budget.
+      // A completed request body does not mean the caller disconnected.
+      const client = new AbortController();
+      req.once('error', () => client.abort());
+      req.once('aborted', () => client.abort());
+      res.once('close', () => { if (!res.writableFinished) client.abort(); });
+      res.locals.scope = {
+        signal: client.signal, started: performance.now(),
+        ...(options.onInterruption ? { onInterruption: options.onInterruption } : {}),
+        ...(options.requestTimeoutMs !== undefined ? { timeoutMs: options.requestTimeoutMs } : {}),
+      } satisfies RequestScope;
       const origin = req.get('origin');
       if (origin && ![urls.origin, 'https://chatgpt.com', 'https://chat.openai.com'].includes(origin)) { res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' }); return; }
       try {
         const identity = await verifyAccess(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers: new Headers(Object.entries(req.headers).flatMap(([name, value]) => value === undefined ? [] : Array.isArray(value) ? value.map(item => [name, item] as [string, string]) : [[name, value] as [string, string]])) }));
+        if (client.signal.aborted) return;
         res.locals.identity = identity;
         next();
       } catch (error) {
@@ -74,28 +89,38 @@ export function createApp(options: AppOptions = {}) {
     app.use('/claude/mcp', express.json({ limit: 4_500_000 }));
     app.post('/claude/mcp', async (req, res) => {
       const { connectionId, grantStatus }: AuthenticatedConnection = res.locals.identity;
-      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime,
+      const scope: RequestScope = res.locals.scope;
+      if (scope.signal.aborted) return;
+      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime, request: scope,
         ...(options.downloader ? { downloader: options.downloader } : {}),
       });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-      res.on('close', () => { void transport.close(); void server.close(); });
+      // In JSON mode the SDK may drop its response resolver on transport
+      // close. Let the HTTP handler settle even when no response can be sent.
+      const disconnected = new Promise<undefined>(resolve => {
+        scope.signal.addEventListener('abort', () => resolve(undefined), { once: true });
+      });
       try {
         await server.connect(transport);
         const headers = new Headers(Object.entries(req.headers).flatMap(([name, value]) => value === undefined ? [] : Array.isArray(value) ? value.map(item => [name, item] as [string, string]) : [[name, value] as [string, string]]));
-        const response = await transport.handleRequest(new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers }), { parsedBody: req.body });
+        if (scope.signal.aborted) return;
+        const request = new Request(new URL(req.originalUrl, urls.origin), { method: req.method, headers, signal: scope.signal });
+        const response = await Promise.race([transport.handleRequest(request, { parsedBody: req.body }), disconnected]);
+        if (!response || scope.signal.aborted) return;
         let body = Buffer.from(await response.arrayBuffer());
         // The SDK can aggregate a JSON-RPC batch. Measure its complete HTTP
         // response, including JSON escaping and every embedded resource.
         if (body.length > MAX_MCP_RESPONSE_BYTES) {
           const replies = JSON.parse(body.toString('utf8')) as { id: string | number | null } | Array<{ id: string | number | null }>;
-          const tooLarge = (reply: { id: string | number | null }) => ({ jsonrpc: '2.0', id: reply.id, error: { code: -32603, message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Send these calls separately or request smaller answers.' } });
+          const tooLarge = (reply: { id: string | number | null }) => ({ jsonrpc: '2.0', id: reply.id, error: { code: -32603, message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Some calls may already have incurred charges. Do not repeat automatically.' } });
           body = Buffer.from(JSON.stringify(Array.isArray(replies) ? replies.map(tooLarge) : tooLarge(replies)), 'utf8');
           if (body.length > MAX_MCP_RESPONSE_BYTES) throw new Error('MCP error response exceeds host limit.');
         }
         response.headers.forEach((value, name) => res.setHeader(name, value));
         res.status(response.status).send(body);
       }
-      catch { if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Claude request could not be completed.' } }); }
+      catch { if (!scope.signal.aborted && !res.headersSent) res.status(500).json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Claude request could not be completed.' } }); }
+      finally { await server.close(); }
     });
     app.all('/claude/mcp', (_req, res) => { res.setHeader('Allow', 'POST'); res.status(405).json({ error: 'METHOD_NOT_ALLOWED' }); });
   } else {
@@ -150,5 +175,9 @@ export default createApp({
   ...(process.env.PROBE_PUBLIC_ORIGIN ? { publicOrigin: process.env.PROBE_PUBLIC_ORIGIN } : {}),
   publicMode: process.env.PROBE_PUBLIC_MODE === 'true',
   ...(configured ? { claude: configured.runtime } : {}),
+  ...(process.env.VERCEL === '1' ? {
+    requestTimeoutMs: PRODUCTION_DEADLINE_MS,
+    onInterruption: event => console.info(JSON.stringify(event)),
+  } : {}),
   claudeConfigurationError,
 });

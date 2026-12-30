@@ -90,6 +90,18 @@ the model's published maximum, or asks for a budget if none is published. It doe
 not silently substitute a model or impose an additional output cap. Only visible
 answer text is returned; hidden thinking and signatures are not exposed.
 
+### Long requests and retries
+
+[Execution receipts](docs/M9-RELIABILITY.md) report elapsed time, stages and
+whether Claude inference was attempted. Each call makes at most one inference
+attempt. For `outcome_unknown` or a lost reply, report possible charges and
+avoid an automatic retry. An explicit new call can be billed separately.
+
+The Production connection reports the active deadline under `relay.execution`.
+The current relay budget is 295 seconds, leaving five seconds for cleanup
+within the project's 300-second function duration. Clients may stop sooner.
+Close the active HTTP request to stop local work. No background job is retained.
+
 ### Context and cost
 
 Send reference text in `context`. Use `estimate_claude_request` to count the
@@ -268,6 +280,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M6 requests for missing evidence](docs/M6-EVIDENCE.md)
 - [M7 revision review and disagreement resolution](docs/M7-REVISIONS.md)
 - [M8 requested OpenSCAD generation and validated exports](docs/M8-CAD.md)
+- [M9 long requests and failure recovery](docs/M9-RELIABILITY.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

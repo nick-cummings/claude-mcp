@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": { "**": { "supportsCancellation": true } },
   "git": {
     "deploymentEnabled": {
       "**": false,
