@@ -5,6 +5,7 @@ import { measureMotion, motionMethod, MotionBudgetExceeded, unknownMotion } from
 import { readyClearance, readyMotion } from '../cad/readiness.js';
 import { CadError, MAX_MESH_BYTES, RENDER_MS } from '../cad/render.js';
 import { placeSolid, prepareSolid, type Solid, type Transform } from '../cad/solid.js';
+import { MAX_BATCH_BYTES } from '../download.js';
 import { sha256 } from '../fixtures.js';
 import { fileSchema } from '../probe.js';
 import { readAttachment, type AttachmentOptions } from './attachments.js';
@@ -91,6 +92,23 @@ async function checkPose(args: Input, pose: Pose, place: ReturnType<typeof place
   return measureClearance(a, b, args.required_gap_mm ?? 0, step);
 }
 
+export async function readParts(args: Pick<MotionInput, 'files' | 'parts'>, options: AttachmentOptions, call: Execution) {
+  let remaining = MAX_BATCH_BYTES;
+  const solids: Solid[] = [], parts = [];
+  for (const [i, part] of args.parts.entries()) {
+    call.enter('attachments');
+    const mesh = await call.wait(readAttachment(args.files[i]!, { ...options, signal: call.signal }, Math.min(remaining, MAX_MESH_BYTES)));
+    remaining -= mesh.length;
+    const digest = sha256(mesh);
+    if (part.sha256 && part.sha256.toLowerCase() !== digest) throw new CadError('CAD_HASH_MISMATCH');
+    call.enter('validation');
+    const solid = prepareSolid(mesh);
+    solids.push(solid);
+    parts.push({ name: part.name, sha256: digest, bytes: mesh.length, triangle_count: solid.triangle_count });
+  }
+  return { solids, parts };
+}
+
 // No provider, owner ID or compiler in this path. Each file is downloaded,
 // pinned and validated once. Only measurements leave the request.
 function checkPair(args: Input | MotionInput, options: AttachmentOptions, call: Execution) {
@@ -100,17 +118,7 @@ function checkPair(args: Input | MotionInput, options: AttachmentOptions, call: 
     if ('motion' in args) {
       if (!await call.wait(readyMotion())) throw new CadError('CAD_MOTION_UNAVAILABLE');
     } else if (!await call.wait(readyClearance())) throw new CadError('CAD_CLEARANCE_UNAVAILABLE');
-    const solids: Solid[] = [], parts = [];
-    for (const [i, part] of args.parts.entries()) {
-      call.enter('attachments');
-      const mesh = await call.wait(readAttachment(args.files[i]!, { ...options, signal: call.signal }, MAX_MESH_BYTES));
-      const digest = sha256(mesh);
-      if (part.sha256 && part.sha256.toLowerCase() !== digest) throw new CadError('CAD_HASH_MISMATCH');
-      call.enter('validation');
-      const solid = prepareSolid(mesh);
-      solids.push(solid);
-      parts.push({ name: part.name, sha256: digest, bytes: mesh.length, triangle_count: solid.triangle_count });
-    }
+    const { solids, parts } = await readParts(args, options, call);
     call.enter('clearance');
     const end = performance.now() + RENDER_MS;
     async function step() {

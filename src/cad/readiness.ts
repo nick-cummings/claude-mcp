@@ -1,5 +1,6 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
+import { assessPair } from './assembly.js';
 import { measureMotion } from './motion.js';
 import { measureClearance } from './clearance.js';
 import { placeSolid, prepareSolid } from './solid.js';
@@ -129,10 +130,36 @@ export function readyMotion() {
   });
 }
 
+async function probeAssembly() {
+  const solid = prepareSolid(getFixture('cube.stl')!.data);
+  const part = (position: number[]) => ({ solid, pose: { pivot: [0,0,0], position, axis: [0,0,1], angle_degrees: 0 } });
+  const stop = part([0,0,0]), slider = part([100,0,0]), guide = part([60,20.5,1]);
+  const slide = { kind: 'translation' as const, offset_mm: [-80,0,0] };
+  const step = async () => {};
+  const seated = await assessPair(stop, slider, false, slide, 0, 'end', step);
+  const tight = await assessPair(guide, slider, true, slide, 1, undefined, step);
+  const fixed = await assessPair(stop, guide, false, undefined, 0, undefined, step);
+  if (seated.result !== 'pass' || !('support' in seated) || tight.result !== 'fail' || fixed.result !== 'pass') {
+    throw new Error('Unexpected assembly result');
+  }
+  return { permitted_stop: true, tight_guide: true, fixed_pair_clear: true };
+}
+
+let assemblyProbe: Promise<Awaited<ReturnType<typeof probeAssembly>> | null> | undefined;
+export function readyAssembly() {
+  return assemblyProbe ??= probeAssembly().catch(() => {
+    assemblyProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore, clearance, motion] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion()]);
+  const [check, sample, slice, bore, clearance, motion, assembly] = await Promise.all([
+    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(),
+  ]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    assembly: { ready: Boolean(assembly), sample: assembly, timeout_ms: RENDER_MS, provider_calls: 0 },
     motion: { ready: Boolean(motion), sample: motion, timeout_ms: RENDER_MS, provider_calls: 0 },
     clearance: { ready: Boolean(clearance), sample: clearance, timeout_ms: RENDER_MS, provider_calls: 0 },
     bore_check: { ready: Boolean(bore), sample: bore },

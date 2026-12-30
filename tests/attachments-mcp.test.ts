@@ -215,8 +215,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
     expect(tools.map(tool => tool.name).sort()).toEqual([
-      'ask_claude', 'check_cad_clearance', 'check_cad_motion', 'estimate_claude_request', 'generate_cad',
-      'get_connection_status', 'inspect_cad', 'list_claude_models',
+      'ask_claude', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'estimate_claude_request',
+      'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models',
     ]);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
@@ -269,8 +269,20 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       } },
       required_gap_mm: { type: 'number', minimum: 0 },
     });
+    const assembly = tools.find(t => t.name === 'check_cad_assembly')!;
+    expect(assembly._meta).toEqual(clearance._meta);
+    expect(assembly.annotations).toEqual(clearance.annotations);
+    expect(assembly.inputSchema.required?.slice().sort()).toEqual(['files', 'parts']);
+    expect(assembly.inputSchema.properties).toMatchObject({
+      files: { type: 'array', minItems: 2 }, parts: { type: 'array', minItems: 2 },
+      transforms: { type: 'array', items: {
+        required: expect.arrayContaining(['part', 'pivot', 'position', 'axis', 'angle_degrees']),
+      } },
+      rules: { type: 'array' }, required_gap_mm: { type: 'number', minimum: 0 },
+    });
     expect(status.structuredContent).toMatchObject({ relay: { tool_requirements: {
       cad_motion: { tool: motion.name, arguments: Object.keys(motion.inputSchema.properties!) },
+      cad_assembly: { tool: assembly.name, arguments: Object.keys(assembly.inputSchema.properties!) },
     } } });
     expect(inspection._meta).toEqual(tool._meta);
     expect(inspection.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
@@ -484,6 +496,100 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(legacy.structuredContent).toMatchObject({ status: 'checked' });
     } finally { probe.mockRestore(); }
     const stale = await run({ files: [...args.files].reverse() });
+    expect(stale).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
+    } });
+    expect(JSON.stringify(stale)).not.toMatch(/signed-url-canary|file-canary|claude-output:/);
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  function assemblyFixture() {
+    const { files, parts, frame, units, transforms } = motionFixture();
+    const guide = Buffer.from(getFixture('cube.stl')!.data);
+    guide.write(randomUUID());
+    const [body, lid] = transforms;
+    const reason = 'Closed lid seats on the body ' + randomUUID();
+    canaries.add(reason);
+    return {
+      files: [...files, file(guide, 'guide.stl', 'model/stl')], parts: [...parts, { name: 'guide', sha256: hash(guide) }],
+      frame, units, required_gap_mm: 0,
+      transforms: [body!, { ...lid!, position: [100, 0, 0] }, { ...body!, part: 'guide', position: [60, 22, 1] }],
+      motion: { kind: 'translation', part: 'lid', offset_mm: [-80, 0, 0] },
+      rules: [
+        { kind: 'allow_touch', parts: ['lid', 'body'], at: 'end', reason },
+        { kind: 'clearance', parts: ['lid', 'guide'], required_gap_mm: 1 },
+      ],
+    };
+  }
+
+  it('checks all pairs of three pinned STLs and scopes the allowed end stop to one pair', async () => {
+    const a = await linked('assembly');
+    const client = await connect(a.tokens.access_token);
+    const args = assemblyFixture();
+    const { motion, rules, ...assembly } = args;
+    const before = providerRequests.length;
+    const run = async (transforms: typeof args.transforms) => {
+      const start = downloads.length;
+      const reply = await client.callTool({ name: 'check_cad_assembly', arguments: { ...args, transforms } });
+      expect(reply.isError).not.toBe(true);
+      expect(reply.structuredContent).toMatchObject({
+        status: 'checked', frame: args.frame, units: args.units, required_gap_mm: 0, transforms, motion,
+        parts: args.parts.map(part => ({ ...part, bytes: 684, triangle_count: 12 })),
+        execution: { inference_attempts: 0, inference: 'not_sent' },
+      });
+      expect(reply.content).toMatchObject([{ type: 'text' }]);
+      expect(JSON.parse((reply.content as Array<{ text: string }>)[0]!.text)).toEqual(reply.structuredContent);
+      expect(JSON.stringify(reply)).not.toMatch(/signed-url-canary|file-canary|claude-output:|https?:\/\//);
+      expect(downloads.slice(start).map(d => d.url).sort()).toEqual(args.files.map(f => f.download_url).sort());
+      return reply.structuredContent;
+    };
+    const results = (guide: string, slide: string) => [
+      { parts: ['body', 'lid'], result: 'pass' },
+      { parts: ['body', 'guide'], result: guide },
+      { parts: ['lid', 'guide'], result: slide },
+    ];
+    expect(await run(args.transforms)).toMatchObject({ result: 'pass', pairs: results('pass', 'pass') });
+    const [body, lid, guide] = args.transforms;
+    const seated = await client.callTool({ name: 'check_cad_assembly', arguments: {
+      ...assembly, transforms: [body!, { ...lid!, position: [20, 0, 0] }, guide!],
+      rules: [{ ...rules[0], at: 'throughout' }],
+    } });
+    expect(seated.structuredContent).toMatchObject({ motion: null, result: 'pass', pairs: results('pass', 'pass') });
+    // The lid seats at X=20. Halfway there its side gap to the guide falls to 0.5 mm.
+    const tight = await run([body!, lid!, { ...guide!, position: [60, 20.5, 1] }]);
+    expect(tight).toMatchObject({ result: 'fail', pairs: results('pass', 'fail') });
+    const missing = await run([body!, lid!]);
+    expect(missing).toMatchObject({ result: 'unverified', pairs: results('unverified', 'unverified') });
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('rejects unauthorized calls, ambiguous pair rules, unavailable checks and a stale third assembly file', async () => {
+    const a = await linked('assembly-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = assemblyFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const name = 'check_cad_assembly';
+    const unauthorized = await localFetch(origin + '/claude/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    expect(unauthorized.status).toBe(401);
+    const run = (extra: Record<string, unknown>) => client.callTool({ name, arguments: { ...args, ...extra } });
+    const [stop, gap] = args.rules;
+    for (const invalid of [
+      { files: args.files.slice(0, 2) }, { model: model.id }, { rules: [{ ...stop, reason: '' }] },
+      { rules: [{ ...gap, required_gap_mm: -1 }] }, { rules: [{ ...gap, parts: ['lid', 'unknown'] }] },
+      { rules: [{ ...gap, parts: ['lid', 'lid'] }] }, { rules: [{ ...stop, parts: ['body', 'guide'] }] },
+      { rules: [stop, { ...gap, parts: ['body', 'lid'] }] },
+    ]) expect((await run(invalid)).isError).toBe(true);
+    const probe = vi.spyOn(readiness, 'readyAssembly').mockResolvedValue(null);
+    try {
+      expect(await run({})).toMatchObject({ isError: true, structuredContent: { error: 'CAD_ASSEMBLY_UNAVAILABLE' } });
+      expect(downloads).toHaveLength(start);
+      const legacy = await client.callTool({ name: 'check_cad_motion', arguments: motionFixture() });
+      expect(legacy.structuredContent).toMatchObject({ status: 'checked', result: 'pass' });
+    } finally { probe.mockRestore(); }
+    const stale = await run({ parts: args.parts.map(p => p.name === 'guide' ? { ...p, sha256: '0'.repeat(64) } : p) });
     expect(stale).toMatchObject({ isError: true, structuredContent: {
       error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
     } });

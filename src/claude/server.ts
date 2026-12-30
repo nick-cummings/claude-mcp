@@ -18,6 +18,7 @@ import { cadStatus } from '../cad/readiness.js';
 import { bounded, RelayOutputError, result } from './results.js';
 import { generateCad, generationSchema, previewPolicies } from './generation.js';
 import { targetedRevisionSchema } from './targeted.js';
+import { assemblySchema, checkCadAssembly, contactTimes, ruleSchema } from './assembly.js';
 import { checkCadClearance, clearanceSchema, checkCadMotion, motionSchema, transformSchema } from './clearance.js';
 import { inspectCad, inspectionFormats, inspectionSchema, inspectionUnits } from './inspection.js';
 import { receipt } from './pricing.js';
@@ -88,6 +89,7 @@ export function createClaudeServer(options: {
       'Report incomplete output or failed delivery. Never link a claude-output: URI.',
       'Check execution.inference on a failure. An unknown outcome may incur charges. Never automatically repeat an inference after a timeout, cancellation or lost response.',
       'For an authorized existing model use inspect_cad without inference. Only select openscad for explicitly requested compilation of self-contained SCAD. Never send inspection evidence to Claude automatically.',
+      'Check relay.tool_requirements.cad_assembly before check_cad_assembly. Use explicit part placements. Apply allow_touch only to a caller-designated pair and time. Report every failing or unresolved pair. No rule authorizes penetration.',
       'Check relay.tool_requirements.cad_motion before check_cad_motion. Require aligned STL parts and explicit starting transforms. Report coverage, conservative bound or witnessed violation. A partial or unresolved check cannot certify motion.',
       'Check relay.tool_requirements.cad_clearance before check_cad_clearance. Use two authorized binary STLs, a shared mm frame and explicit named transforms. Report each sampled pose, witness, gap and uncertainty. Never infer a continuous sweep, a missing transform or physical fit.',
       'Use generate_cad only for explicit CAD creation or revision. Follow its delivery instructions for source and requested exports. Never overwrite inputs.',
@@ -156,6 +158,9 @@ export function createClaudeServer(options: {
             fields: Object.keys(targetedRevisionSchema.shape), dimensions: dimensionNames },
           review_handoff: { tools: ['ask_claude', 'estimate_claude_request'], schema_version: 1,
             revision_fields: ['handoff_json', 'declined_request_ids'] },
+          cad_assembly: { tool: 'check_cad_assembly', arguments: Object.keys(assemblySchema.shape),
+            units: assemblySchema.shape.units.unwrap().options, transform_fields: Object.keys(transformSchema.shape),
+            rule_kinds: ruleSchema.options.map(o => o.shape.kind.value), contact_times: contactTimes },
           cad_motion: { tool: 'check_cad_motion', arguments: Object.keys(motionSchema.shape),
             units: motionSchema.shape.units.unwrap().options, transform_fields: Object.keys(transformSchema.shape),
             kinds: motionSchema.shape.motion.options.map(o => o.shape.kind.value) },
@@ -170,6 +175,7 @@ export function createClaudeServer(options: {
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
         capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'review_handoff', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
+          ...(cad.assembly.ready ? ['cad_assembly'] : []),
           ...(cad.motion.ready ? ['cad_motion'] : []),
           ...(cad.clearance.ready ? ['cad_clearance'] : []),
           ...(cad.ready ? ['targeted_revision'] : []),
@@ -361,6 +367,15 @@ export function createClaudeServer(options: {
     annotations: { ...readonly, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => execute(extra, call => checkCadMotion(args, {
+    publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
+  }, call), 'cad'));
+  server.registerTool('check_cad_assembly', {
+    title: 'Check all pairs in a rigid CAD assembly',
+    description: 'Check two or more authorized binary STLs with named starting transforms in a shared mm frame. Optionally slide or rotate one component. Check fixed pairs too. Give specific pairs a clearance override or a documented touch rule. No rule permits penetration. Uncertain contacts remain unverified. No source execution or Claude call.',
+    inputSchema: assemblySchema,
+    annotations: { ...readonly, openWorldHint: true },
+    _meta: fileMeta,
+  }, (args, extra) => execute(extra, call => checkCadAssembly(args, {
     publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
   }, call), 'cad'));
   return server;
