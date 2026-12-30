@@ -1,6 +1,6 @@
 {
   "name": "claude-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Accountless ChatGPT-to-Claude relay with connection-scoped OAuth and encrypted API keys",

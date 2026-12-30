@@ -292,9 +292,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M3.1', version: '0.3.1', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
-      connected: true, relay: { version: '0.3.0', capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'text_file_return']) },
+      connected: true, relay: { version: '0.3.1', capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'text_file_return']) },
       management: { windowOpen: true, actions: ['replace_key', 'delete_connection'], requiresSetupBrowser: true, needsAttention: false },
       oauth: { lastRefreshedAt: null }, credential: { validationIntervalMs: 86400000, revalidationDue: false },
     });
@@ -564,7 +565,7 @@ describe('incomplete operator configuration', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('No local server');
     const origin = `http://127.0.0.1:${address.port}`;
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ claude_configured: false, claude_configuration_error: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M0', claude_configured: false, claude_configuration_error: true });
     expect((await fetch(`${origin}/claude/mcp`, { method: 'POST' })).status).toBe(503);
     const client = new Client({ name: 'partial-config-fixture', version: '1.0.0' });
     try { await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', origin))); expect((await client.callTool({ name: 'ping', arguments: {} })).isError).not.toBe(true); }

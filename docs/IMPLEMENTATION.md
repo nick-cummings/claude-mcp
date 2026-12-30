@@ -19,6 +19,7 @@ instructions.
 | --- | --- | --- |
 | M2.1 | Connection diagnostics and live longevity and lifecycle checks | Observe refresh on the same grant and a separate stale-key check. Use disposable connections for mutation tests. |
 | M3 | [Source/image attachments, multi-file input, basic file return](M3-ATTACHMENTS.md) | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
+| M3.1 | [ChatGPT downloads](M3-ATTACHMENTS.md#chatgpt-downloads-m31) | Check the requested file against its receipt, save it in the host and link the saved copy. |
 | M4 | Collaboration modes and structured results | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
 | M5 | Caller-provided context, caching, cost estimates, model capabilities | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
 | M6 | Structured requests for missing evidence | ChatGPT can approve, fulfill or decline a request within the original task permissions. |

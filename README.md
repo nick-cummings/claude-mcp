@@ -95,10 +95,16 @@ Each receipt reports the filename, byte count, SHA-256 and interpretation used.
 Re-send files needed for follow-up turns; the relay retains no attachment cache.
 
 Set `output_file: { "file_name": "review.md", "mime_type": "text/markdown" }`
-only when a file is wanted. It returns the exact visible answer as a self-contained
-MCP text resource with byte/hash metadata. It is not a hosted download URL and
-does not execute or validate generated source. The caller can save those returned
-bytes locally. Truncated answers are explicitly marked incomplete.
+only when a file is wanted. For example, ask ChatGPT to “Have Claude write a short
+Markdown review and give me a downloadable review.md.” Ask for raw file contents
+when requesting source code.
+
+With M3.1, ChatGPT receives instructions to verify the complete embedded file's
+UTF-8 byte count and SHA-256, save a new private copy in Library, and link it in
+the same reply. This requires host access to file and Library tools. The relay
+cannot confirm a save or host a download. If the answer is incomplete or the
+host cannot verify or save it, ChatGPT should explain the issue and omit the
+link. See [file delivery](docs/M3-ATTACHMENTS.md#chatgpt-downloads-m31).
 
 Illustration rendering, CAD execution and validated STL/STEP generation remain
 later work. A review alone never triggers a model rebuild or replacement.
