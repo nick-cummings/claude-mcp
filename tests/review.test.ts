@@ -93,7 +93,7 @@ describe('independent review validation', () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ error: { type: 'api_error' } }, { status: 500 }));
     const provider = new ClaudeProvider({ vault, fetch });
     await expect(provider.message('A', {
-      model: 'test', messages: [{ role: 'user', content: 'Review' }], maxTokens: 100, independentReview: true,
+      model: 'test', messages: [{ role: 'user', content: 'Review' }], maxTokens: 100, reviewMode: 'independent_review',
     })).rejects.toMatchObject({ code: 'CLAUDE_UNAVAILABLE' });
     expect(fetch).toHaveBeenCalledTimes(1);
   });

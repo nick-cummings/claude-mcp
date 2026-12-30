@@ -3,7 +3,8 @@ import type { ModelInfo } from '@anthropic-ai/sdk/resources/models';
 import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources/messages';
 import { normalizeCredential, type CredentialCandidate, type CredentialVault } from '../credentials/index.js';
 import { ProviderError } from './errors.js';
-import { reviewFormat, reviewSystem } from './review.js';
+import { reviewFormat, reviewSystem, revisionFormat } from './review.js';
+import { revisionInstructions } from './revision.js';
 import { cacheMinimum, estimateCost, type Cache as CachePolicy, type Usage } from './pricing.js';
 export { ProviderError, type ProviderErrorCode } from './errors.js';
 
@@ -105,7 +106,7 @@ export type ClaudeMessageInput = {
   messages: Array<{ role: 'user' | 'assistant'; content: ClaudeMessageContent }>;
   maxTokens?: number;
   system?: string;
-  independentReview?: boolean;
+  reviewMode?: 'independent_review' | 'revision_review';
   cache?: CachePolicy;
 };
 
@@ -192,7 +193,8 @@ function prepare(input: ClaudeMessageInput) {
   }
   if (input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 0)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
   const { model, cache = 'off' } = input;
-  const system = input.independentReview ? reviewSystem : input.system;
+  const revision = input.reviewMode === 'revision_review';
+  const system = revision ? reviewSystem + ' ' + revisionInstructions : input.reviewMode ? reviewSystem : input.system;
   const messages = input.messages.map(message => {
     if (!message || !['user', 'assistant'].includes(message.role)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
     return { role: message.role, content: messageContent(message.content) };
@@ -211,7 +213,7 @@ function prepare(input: ClaudeMessageInput) {
   }
   const body = {
     model, messages, ...(system ? { system } : {}),
-    ...(input.independentReview ? { output_config: { format: reviewFormat } } : {}),
+    ...(input.reviewMode ? { output_config: { format: revision ? revisionFormat : reviewFormat } } : {}),
   };
   return { body, prefix };
 }
@@ -278,7 +280,7 @@ export class ClaudeProvider {
   async message(ownerId: string, input: ClaudeMessageInput): Promise<ClaudeMessageResult> {
     return this.#withRequest(ownerId, input, async (client, { body }, maxTokens, safeText) => {
       const request = { ...body, max_tokens: maxTokens };
-      const singleAttempt = input.independentReview || (input.cache ?? 'off') !== 'off';
+      const singleAttempt = input.reviewMode !== undefined || (input.cache ?? 'off') !== 'off';
       const message = await client.messages.stream(request, singleAttempt ? { maxRetries: 0 } : {}).finalMessage();
       const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
       return {

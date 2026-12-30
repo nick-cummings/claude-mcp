@@ -68,7 +68,7 @@ inference check.
 | `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
-| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
+| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -119,6 +119,16 @@ it matters and which unverified requirements it concerns. Follow
 `review.evidence_handling` to approve, fulfill or decline each request within
 the original permissions. The relay never fetches evidence or initiates a
 second call on its own. See the [M6 example](docs/M6-EVIDENCE.md).
+
+### Revision review
+
+Use `mode: "revision_review"` with `revision` and the two versions' files.
+Keep prior finding IDs stable and include independent test results when
+available. Review each previous issue as resolved, open, disputed or
+unverified. New findings are listed separately. The relay checks file
+assignments, optional SHA-256 pins, test references and verdict consistency.
+The caller keeps the history and decides how to settle disagreements.
+See the [comparison example](docs/M7-REVISIONS.md).
 
 ### Files
 
@@ -245,6 +255,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M4 independent reviews](docs/M4-REVIEWS.md)
 - [M5 context, caching and cost estimates](docs/M5-CONTEXT.md)
 - [M6 requests for missing evidence](docs/M6-EVIDENCE.md)
+- [M7 revision review and disagreement resolution](docs/M7-REVISIONS.md)
 - [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
