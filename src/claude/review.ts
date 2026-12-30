@@ -1,6 +1,7 @@
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import type { AttachmentReceipt } from './attachments.js';
+import { identifier, type Revision, revisionReportError } from './revision.js';
 
 const nonblank = z.string().refine(value => value.trim().length > 0);
 const evidence = z.array(z.strictObject({
@@ -32,9 +33,27 @@ const reportSchema = z.strictObject({
   })),
 });
 
+const revisionReport = reportSchema.extend({
+  base_version: identifier,
+  current_version: identifier,
+  requirements: z.array(reportSchema.shape.requirements.element.extend({
+    test_ids: z.array(identifier),
+  })).min(1),
+  prior_findings: z.array(z.strictObject({
+    id: identifier, requirement_id: z.int().positive(),
+    status: z.enum(['resolved', 'open', 'disputed', 'unverified']),
+    reason: nonblank, evidence, next_step: nonblank.nullable(),
+  })),
+  findings: z.array(reportSchema.shape.findings.element.extend({
+    id: identifier, requirement_id: z.int().positive(),
+  })),
+});
+export type RevisionReport = z.infer<typeof revisionReport>;
+
 // Send a static schema only. An SDK auto-parser could throw away the visible
 // reply on truncation or invalid JSON before we have a chance to classify it.
 export const reviewFormat = { type: 'json_schema', schema: zodOutputFormat(reportSchema).schema } as const;
+export const revisionFormat = { type: 'json_schema', schema: zodOutputFormat(revisionReport).schema } as const;
 
 export const reviewSystem = [
   'Independently review the supplied material against each requirement. Use only the supplied evidence.',
@@ -55,9 +74,10 @@ export const reviewSystem = [
 const kinds = { text: 'source', image: 'visual_observation', binary_stl_summary: 'stl_summary' } as const;
 type Attachments = readonly Pick<AttachmentReceipt, 'interpretation'>[];
 
-export function reviewQuestion(question: string, requirements: string[], attachments: Attachments) {
+export function reviewQuestion(question: string, requirements: string[], attachments: Attachments, revision?: Revision) {
   return JSON.stringify({
     question,
+    ...(revision ? { revision } : {}),
     requirements: requirements.map((requirement, i) => ({ id: i + 1, requirement })),
     attachments: attachments.map((file, i) => ({ attachment: i + 1, kind: kinds[file.interpretation] })),
   });
@@ -69,7 +89,7 @@ export function completed(stopReason: string | null) {
 
 type Report = z.infer<typeof reportSchema>;
 type Review =
-  | { status: 'valid'; report: Report }
+  | { status: 'valid'; report: Report | RevisionReport }
   | { status: 'incomplete' | 'malformed'; reason: string };
 
 function referenced(items: z.infer<typeof evidence>, attachments: Attachments, allowMissing: boolean) {
@@ -82,7 +102,7 @@ function referenced(items: z.infer<typeof evidence>, attachments: Attachments, a
   });
 }
 
-export function validateReview(text: string, stopReason: string | null, count: number, attachments: Attachments): Review {
+export function validateReview(text: string, stopReason: string | null, count: number, attachments: Attachments, revision?: Revision): Review {
   if (stopReason === 'schema_enforcement_failed') {
     return { status: 'malformed', reason: 'Claude reported a schema enforcement failure.' };
   }
@@ -91,7 +111,8 @@ export function validateReview(text: string, stopReason: string | null, count: n
   let value: unknown;
   try { value = JSON.parse(text); }
   catch { return { status: 'malformed', reason: 'Expected one JSON object.' }; }
-  const parsed = reportSchema.safeParse(value);
+  const comparison = revision && revisionReport.safeParse(value);
+  const parsed = comparison ?? reportSchema.safeParse(value);
   if (!parsed.success) return { status: 'malformed', reason: 'The response does not match the review schema.' };
 
   const report = parsed.data;
@@ -110,6 +131,13 @@ export function validateReview(text: string, stopReason: string | null, count: n
       return { status: 'malformed', reason: 'Use unique evidence request IDs and distinct unverified requirements per request.' };
     }
     requests.add(id);
+  }
+  if (revision && comparison?.success) {
+    if (!comparison.data.prior_findings.every(item => referenced(item.evidence, attachments, item.status === 'unverified'))) {
+      return { status: 'malformed', reason: 'Invalid prior finding evidence.' };
+    }
+    const reason = revisionReportError(comparison.data, revision);
+    if (reason) return { status: 'malformed', reason };
   }
   return { status: 'valid', report };
 }

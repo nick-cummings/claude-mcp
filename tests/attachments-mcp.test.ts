@@ -221,7 +221,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['model', 'messages']));
     expect(tool.inputSchema.required).not.toContain('mode');
     expect(tool.inputSchema.required).not.toContain('requirements');
-    expect(tool.inputSchema.properties?.mode).toMatchObject({ enum: ['discussion', 'independent_review'] });
+    expect(tool.inputSchema.properties?.mode).toMatchObject({ enum: ['discussion', 'independent_review', 'revision_review'] });
+    expect(tool.inputSchema.properties?.revision).toMatchObject({ type: 'object', required: ['base', 'current', 'prior_findings'] });
     expect(tool.inputSchema.properties?.requirements).toMatchObject({ type: 'array', minItems: 1, items: { type: 'string' } });
     expect(instructions).toMatch(/independent_review.*omit expected conclusions/i);
     expect(tool.inputSchema.required).not.toContain('files');
@@ -372,6 +373,107 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(reply.isError).toBe(true);
     }
     expect([downloads.length, providerRequests.length]).toEqual(before);
+  });
+
+  function comparison() {
+    const old = Buffer.from('translate([2,0,0]) cylinder(d=6,h=22);');
+    const next = Buffer.from('translate([0,0,0]) cylinder(d=5,h=22);');
+    const files = [file(old, 'part.scad', 'text/plain'), file(next, 'part.scad', 'text/plain')];
+    const counterargument = `Previous rendering ${randomUUID()}`;
+    const detail = `Current mesh axis at x=0 ${randomUUID()}`;
+    canaries.add(detail); canaries.add(counterargument);
+    const revision = {
+      base: { version: 'v1', attachments: [{ attachment: 1, sha256: hash(old) }] },
+      current: { version: 'v2', attachments: [{ attachment: 2, sha256: hash(next) }] },
+      prior_findings: [{ id: 'offset', requirement_id: 1, issue: 'Hole is off center', counterargument }],
+      tests: [{ id: 'axis-test', requirement_id: 1, version: 'v2', result: 'pass', detail }],
+    };
+    const args = { model: model.id, mode: 'revision_review', revision, files, messages: review.messages,
+      requirements: ['Centered on X', 'Diameter 6 mm'], cache: '5m' };
+    const axis = [{ kind: 'source', attachment: 2, detail: 'x = 0' }];
+    const diameter = [{ kind: 'source', attachment: 2, detail: 'd = 5' }];
+    const report = {
+      base_version: 'v1', current_version: 'v2', summary: 'Axis fixed, new diameter issue.',
+      requirements: [
+        { id: 1, status: 'satisfied', test_ids: ['axis-test'], evidence: axis },
+        { id: 2, status: 'violated', test_ids: [], evidence: diameter },
+      ],
+      prior_findings: [{ id: 'offset', requirement_id: 1, status: 'resolved', reason: 'Translation removed.', next_step: null, evidence: axis }],
+      findings: [{ id: 'size', requirement_id: 2, severity: 'high', issue: 'Bore too small', suggested_fix: 'Set d=6', evidence: diameter }],
+      limitations: [], evidence_requests: [],
+    };
+    return { args, report };
+  }
+
+  it('counts and sends the same revision, binds repeated filenames and keeps the exact report download', async () => {
+    const a = await linked('versioned');
+    const client = await connect(a.tokens.access_token);
+    const { args, report } = comparison();
+    const { base, current, tests, prior_findings } = args.revision;
+    const body = JSON.stringify(report);
+    credentials.get(a.key)!.reply = body;
+    const quote = await client.callTool({ name: 'estimate_claude_request', arguments: args });
+    expect(quote.structuredContent).toMatchObject({ versions: { base, current }, estimate: { maxOutputTokens: model.max_tokens } });
+    expect(messageRequests(a.key)).toHaveLength(0);
+    const result = await client.callTool({ name: 'ask_claude', arguments: { ...args, output_file: reportFile } });
+    expect(result.structuredContent).toMatchObject({ versions: { base, current }, text: body,
+      review: { status: 'valid', report }, output_file: { complete: true, sha256: hash(Buffer.from(body)) } });
+    expect(result.content).toContainEqual({ type: 'resource', resource: expect.objectContaining({ text: body }) });
+    const [full, prefix] = providerRequests.filter(r => r.key === a.key && r.path === '/v1/messages/count_tokens');
+    const sent = messageRequests(a.key);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toEqual({ ...full!.body, max_tokens: model.max_tokens, stream: true });
+    expect(full!.body).toMatchObject({ output_config: { format: { schema: { properties: { prior_findings: { type: 'array' } } } } } });
+    const blocks = (full!.body!.messages as ProviderMessage[])[0]!.content as TextBlock[];
+    expect(blocks[1]).toMatchObject({ cache_control: { ttl: '5m' } });
+    expect(JSON.parse(blocks[2]!.text).revision).toEqual(args.revision);
+    for (const value of [tests[0]!.detail, prior_findings[0]!.counterargument]) {
+      expect(JSON.stringify(prefix!.body)).not.toContain(value);
+      expect(JSON.stringify(full!.body!.output_config)).not.toContain(value);
+      expect(String(full!.body!.system)).not.toContain(value);
+    }
+    for (const ref of args.files) {
+      expect(JSON.stringify(full!.body)).not.toContain(ref.file_id);
+      expect(JSON.stringify(full!.body)).not.toContain(ref.download_url);
+    }
+    await ask(client);
+    expect(JSON.stringify(messageRequests(a.key)[1]!.body)).not.toContain(tests[0]!.detail);
+    expect(messageRequests(a.key)[1]!.body).not.toHaveProperty('output_config');
+  });
+
+  it.each(['ask_claude', 'estimate_claude_request'])('checks revision inputs before using the provider in %s', async name => {
+    const a = await linked('bad-versions');
+    const client = await connect(a.tokens.access_token);
+    const { args } = comparison();
+    const { revision, files } = args;
+    const before = [downloads.length, providerRequests.length];
+    for (const patch of [
+      { mode: 'independent_review' }, { mode: 'discussion', requirements: undefined }, { revision: undefined },
+      { requirements: undefined }, { messages: [...args.messages, ...args.messages] }, { system: 'Override' },
+      { files: [] }, { files: [files[0]] }, { revision: { ...revision, current: revision.base } },
+      { revision: { ...revision, tests: [{ ...revision.tests[0], version: 'v3' }] } },
+      { revision: { ...revision, prior_findings: [...revision.prior_findings, ...revision.prior_findings] } },
+    ]) {
+      expect((await client.callTool({ name, arguments: { ...args, ...patch } })).isError).toBe(true);
+    }
+    expect([downloads.length, providerRequests.length]).toEqual(before);
+    const swapped = await client.callTool({ name, arguments: { ...args, files: [...files].reverse() } });
+    expect(swapped).toMatchObject({ isError: true, structuredContent: { error: 'REVISION_HASH_MISMATCH' } });
+    expect(providerRequests.length).toBe(before[1]);
+    expect(downloads.length).toBe(before[0]! + 2);
+  });
+
+  it.each(['malformed', 'incomplete'])('retains raw %s comparisons without trusting them or retrying', async status => {
+    const a = await linked('bad-comparison');
+    const client = await connect(a.tokens.access_token);
+    const { args, report } = comparison();
+    const reply = JSON.stringify(status === 'malformed' ? { ...report, prior_findings: [] } : report);
+    Object.assign(credentials.get(a.key)!, { reply, stopReason: status === 'malformed' ? 'end_turn' : 'max_tokens' });
+    const result = await ask(client, { ...args, output_file: reportFile });
+    expect(result.structuredContent).toMatchObject({ text: reply, review: { status }, usage: { outputTokens: 9 } });
+    expect(result.structuredContent).not.toHaveProperty('review.report');
+    expect(result.structuredContent).not.toHaveProperty('output_file');
+    expect(messageRequests(a.key)).toHaveLength(1);
   });
 
   it('sends the same neutral question for two isolated cube controls and returns only the respective reports', async () => {
