@@ -12,7 +12,7 @@ export type RequestScope = {
 };
 
 type Phase = 'prepare' | 'attachments' | 'cad_setup' | 'credentials' | 'model_lookup' |
-  'token_count' | 'inference' | 'render' | 'validation' | 'preview' | 'sections' | 'delivery';
+  'token_count' | 'inference' | 'baseline' | 'render' | 'validation' | 'preview' | 'sections' | 'delivery';
 
 export type Interruption = {
   event: 'relay_interrupted';

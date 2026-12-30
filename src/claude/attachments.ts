@@ -289,10 +289,14 @@ export async function readAttachment(file: FileReference, options: AttachmentOpt
 }
 
 /** Prepare all inputs before a provider request. No file data or URL is persisted. */
-export async function prepareAttachments(files: FileReference[], options: AttachmentOptions = {}): Promise<{ blocks: AttachmentBlock[]; receipts: AttachmentReceipt[] }> {
+export async function prepareAttachments(files: FileReference[], options: AttachmentOptions = {}, captureTextAt?: number):
+  Promise<{ blocks: AttachmentBlock[]; receipts: AttachmentReceipt[]; selectedText?: string }> {
   const parsed = fileSchema.array().safeParse(files);
   if (!parsed.success) throw new AttachmentError('INVALID_FILE_REFERENCE');
   const blocks: AttachmentBlock[] = [], receipts: AttachmentReceipt[] = [];
+  // A targeted revision needs the same bytes for its baseline. Never
+  // download a second copy or try to strip the provider's framing.
+  let selectedText: string | undefined;
   let remaining = MAX_BATCH_BYTES;
   for (const [index, file] of parsed.data.entries()) {
     const bytes = await readAttachment(file, options, Math.min(MAX_FILE_BYTES, remaining));
@@ -334,9 +338,10 @@ export async function prepareAttachments(files: FileReference[], options: Attach
       if (/^text\//iu.test(file.mime_type ?? '') || /\.(?:txt|scad|step|stp|obj|svg|json|csv|md|py|js|ts|html|css|xml|yaml|yml)$/iu.test(file.file_name ?? '')) throw new AttachmentError('INVALID_TEXT');
       throw new AttachmentError('UNSUPPORTED_FILE_TYPE');
     }
+    if (captureTextAt === index + 1) selectedText = content;
     const receipt: AttachmentReceipt = { ...base, media_type: 'text/plain', interpretation: 'text' };
     receipts.push(receipt);
     blocks.push({ type: 'text', text: label(receipt) + 'BEGIN ATTACHMENT CONTENT\n' + content + '\nEND ATTACHMENT CONTENT' });
   }
-  return { blocks, receipts };
+  return { blocks, receipts, ...(selectedText !== undefined ? { selectedText } : {}) };
 }

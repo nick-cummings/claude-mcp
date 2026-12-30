@@ -30,6 +30,7 @@ instructions.
 | M11 | [Standalone CAD inspection and cross-sections](M11-INSPECTION.md) | Reopen a saved STL by digest and expose a blind pocket in an authorized SCAD model with zero inference attempts. |
 | M12 | [Check a Z-aligned bore](M12-BORE.md) | Pass a centered bore, measure a 2 mm shift, detect a thin obstruction and leave ambiguous profiles unverified. |
 | M13 | [Carry review evidence across revisions](M13-HANDOFF.md) | Keep finding links after a rename and a requirement reorder. Reject changed base bytes and distinguish disputed results from missing evidence. |
+| M14 | [Verify a targeted CAD revision](M14-TARGETED.md) | Recenter a 6 mm bore while preserving a 20 mm envelope. Flag a reduction to 5 mm even when the position improves. |
 
 ## Current architecture
 
@@ -44,7 +45,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
 | `src/claude/` | Model metadata, explicit text history, request-scoped attachments, review validation, caller-owned handoffs and visible response files |
-| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, plane sections and PNG rendering |
+| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, dimensional comparisons, plane sections and PNG rendering |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -73,7 +74,7 @@ not assume a ChatGPT disconnect callback exists.
 | `list_claude_models` | `{}` | Available models, limits and capabilities through the connected key |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and JSON handoff, and a requested embedded UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks and file receipts |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
@@ -108,8 +109,8 @@ and internal clearances still require independent checks.
 
 ## Existing models
 
-[M11](M11-INSPECTION.md) inspects a binary STL directly. Compiling a supplied
-SCAD file requires explicit permission and `format: "openscad"`. The caller
+[M11](M11-INSPECTION.md) inspects a binary STL directly. In `inspect_cad`,
+compiling a supplied SCAD file requires explicit permission and `format: "openscad"`. The caller
 declares units and selects any axis-aligned cuts. Inspection keeps the file
 and results within the request. Sharing selected evidence with Claude
 requires a separate authorized review.
@@ -120,6 +121,11 @@ requires a separate authorized review.
 inspection. It measures the validated mesh in memory and binds each result to
 the mesh SHA-256. Tool success and dimensional acceptance are separate.
 A failed or unverified criterion never triggers regeneration or another review.
+
+[M14](M14-TARGETED.md) uses selected [M13 findings](M13-HANDOFF.md) for an
+explicitly requested revision. The worker renders the pinned source before
+inference and the candidate afterward. The relay compares both meshes against
+the same targets. The caller retains the original and decides on adoption.
 
 ## Long-running requests
 
@@ -141,8 +147,9 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M13, run the [native handoff checks](M13-HANDOFF.md#release-check).
-   Verify finding links, artifact digests and [execution receipts](M9-RELIABILITY.md#reading-a-receipt).
+5. For M14, run the [targeted revision checks](M14-TARGETED.md#release-check).
+   Verify the [handoff](M13-HANDOFF.md), measurements, artifact digests and
+   [execution receipts](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

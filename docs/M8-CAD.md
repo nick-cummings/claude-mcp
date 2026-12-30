@@ -45,10 +45,16 @@ spaces, hyphens or underscores, starts with a letter or digit and fits a
 2. Give the desired changes and requirements to preserve. Choose a fresh
    stem such as `cube-v2`. Additional source, images or binary STL summaries
    are references, subject to the [existing attachment rules](M3-ATTACHMENTS.md).
-   The model receives the selected index and actual digest. Input files are
-   never mounted or run by the CAD worker.
+   The model receives the selected index and actual digest. By default
+   the CAD worker renders only the newly generated source.
 3. Keep the original. Compare both revisions independently before adopting
    the new design. Send relevant evidence again on each call.
+
+For an explicitly requested [targeted revision](M14-TARGETED.md), add
+`targeted_revision` with selected findings and protected dimensions.
+This requires `source.sha256` and authorizes the worker to render the
+selected original in isolation before inference. It never mounts inputs
+or runs other attachments.
 
 One request makes at most one billed inference. Omitting `max_output_tokens`
 uses the selected model's advertised maximum. The result gives the model,
@@ -63,7 +69,7 @@ exercise a known 20 mm cube. `relay.cad` reports the engine, readiness and
 measured sample. A failed check blocks inference. The sample uses no credentials
 or user data. Only a successful readiness result is cached.
 
-The relay passes complete generated source through stdin to a fresh restricted
+The relay passes each complete source through stdin to a fresh restricted
 Node 24 child with an empty environment, fixed arguments and no shell. The
 pinned [OpenSCAD WebAssembly package](https://www.npmjs.com/package/openscad-wasm)
 (0.0.4, GPL-2.0) runs with an in-memory filesystem. There are no host mounts,

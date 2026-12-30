@@ -3,6 +3,11 @@ import { CadError, MAX_MESH_BYTES } from './render.js';
 type Point = [number, number, number];
 export type BoundsCheck = { min: number[]; max: number[]; tolerance_mm: number };
 
+export function matchesBounds(measured: { min: Point; max: Point }, expected: BoundsCheck) {
+  const misses = (p: Point, target: number[]) => p.some((v, i) => Math.abs(v - target[i]!) > expected.tolerance_mm);
+  return !misses(measured.min, expected.min) && !misses(measured.max, expected.max);
+}
+
 const subtract = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Point, b: Point): Point => [
@@ -64,10 +69,7 @@ export function validateMesh(mesh: Buffer, expected?: BoundsCheck) {
   }
   for (const state of edges.values()) if (state !== 0) invalid();
   if (!(volume > 0) || !Number.isFinite(volume) || !Number.isFinite(area) || min.some((v, i) => v >= max[i]!)) invalid();
-  if (expected) {
-    const misses = (p: Point, target: number[]) => p.some((v, i) => Math.abs(v - target[i]!) > expected.tolerance_mm);
-    if (misses(min, expected.min) || misses(max, expected.max)) throw new CadError('CAD_BOUNDS_MISMATCH');
-  }
+  if (expected && !matchesBounds({ min, max }, expected)) throw new CadError('CAD_BOUNDS_MISMATCH');
   return {
     triangle_count: count, vertex_count: vertices.size, bounds_mm: { min, max },
     signed_volume_mm3: volume / 6, surface_area_mm2: area / 2,

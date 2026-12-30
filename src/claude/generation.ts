@@ -2,6 +2,7 @@ import { pack, withCadSlot } from './cad-output.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { boreSchema, checkBore } from '../cad/bore.js';
+import { compareDimensions, type MeasuredRevision } from '../cad/comparison.js';
 import { createPreview } from '../cad/preview-job.js';
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from '../cad/preview.js';
 import { engine, readyBore, readyPreview, readyWorker } from '../cad/readiness.js';
@@ -15,6 +16,7 @@ import { receipt } from './pricing.js';
 import { completed } from './review.js';
 import type { Execution } from './execution.js';
 import { result } from './results.js';
+import { selectTargets, targetedInstructions, targetedRevisionSchema } from './targeted.js';
 
 export const previewPolicies = ['required', 'best_effort'] as const;
 const nonblank = z.string().min(1).refine(s => Boolean(s.trim()));
@@ -34,6 +36,7 @@ export const generationSchema = z.object({
     attachment: z.number().int().positive().describe('1-based index of the .scad file to revise.'),
     sha256: z.string().refine(name => /^[a-f0-9]{64}$/i).optional().describe('Pin the original SHA-256 when known.'),
   }).strict().optional().describe('Required only for revise. Original files are never replaced.'),
+  targeted_revision: targetedRevisionSchema.optional().describe('Only for an explicitly requested targeted revision. Requires revise and source.sha256. Compiles that original SCAD in isolation before billing, then measures the same targets on one new candidate. Never approves a replacement.'),
   expected_bounds_mm: z.object({ min: point, max: point, tolerance_mm: z.number().nonnegative() }).strict().optional()
     .describe('Optional explicit XYZ bounding box. Reject if any measured extreme misses by more than the supplied tolerance.'),
   bore: boreSchema.optional().describe('Design and check one straight Z bore in millimeters from the top of a convex extrusion. Report bore.result separately from mesh validation. Failed or unverified bore checks retain the requested files.'),
@@ -84,38 +87,72 @@ export async function generateCad(args: Input, services: Services, call: Executi
   return withCadSlot(() => generate(args, services, call));
 }
 
+// Keep only measurements across inference. The original and candidate
+// never share a worker, and only the candidate is packaged for download.
+async function measureOriginal(text: string, digest: string, boreTarget: Input['bore'],
+  runtime: Parameters<typeof render>[2], call: Execution): Promise<MeasuredRevision> {
+  call.enter('baseline');
+  const mesh = await render(text, call.signal, runtime);
+  const { bounds_mm } = validateMesh(mesh);
+  const bore = boreTarget && await checkBore(mesh, boreTarget, 'mm', () => call.check());
+  return { source_sha256: digest, mesh_sha256: bore?.mesh_sha256 ?? sha256(mesh), bounds_mm, bore };
+}
+
 async function generate(args: Input, services: Services, call: Execution): Promise<CallToolResult> {
   let info: Record<string, unknown> = {};
   try {
-    const { files, source, mode, description, requirements, expected_bounds_mm, max_output_tokens } = args;
+    const { files, source, mode, description, requirements, expected_bounds_mm, max_output_tokens, targeted_revision } = args;
+    const selection = targeted_revision && selectTargets(targeted_revision, source?.sha256, expected_bounds_mm, args.bore);
+    if (selection && 'error' in selection) return fail('CAD_INPUT_INVALID', selection.error);
     if (files) call.enter('attachments');
-    const { blocks, receipts } = files ? await call.wait(prepareAttachments(files, {
+    const { blocks, receipts, selectedText } = files ? await call.wait(prepareAttachments(files, {
       signal: call.signal,
       publicOrigin: services.origin, ...(services.downloader ? { downloader: services.downloader } : {}),
-    })) : { blocks: [], receipts: [] };
+    }, selection ? source?.attachment : undefined)) : { blocks: [], receipts: [], selectedText: undefined };
     const base = source && receipts[source.attachment - 1];
     if (source && (!base || base.interpretation !== 'text' || !base.bytes)) return fail('CAD_INPUT_INVALID', 'The selected source must be nonempty OpenSCAD text.');
     if (source?.sha256 && source.sha256.toLowerCase() !== base?.sha256) return fail('CAD_HASH_MISMATCH', 'Check the selected source and its SHA-256.');
+    if (selection && (base?.bytes !== selection.bytes || selectedText === undefined)) {
+      return fail('CAD_HASH_MISMATCH', 'The selected source must match the reviewed bytes.');
+    }
     const revision = source && base && { attachment: source.attachment, sha256: base.sha256 };
-    const task = { mode, description, requirements, expected_bounds_mm, bore: args.bore, source: revision };
+    const task = { mode, description, requirements, expected_bounds_mm, bore: args.bore, source: revision,
+      targeted_revision: selection?.request };
     call.enter('cad_setup');
     const worker = await call.wait(readyWorker());
     if (!worker) throw new CadError('CAD_WORKER_FAILED');
     if (args.bore && !await call.wait(readyBore())) throw new CadError('CAD_BORE_UNAVAILABLE');
     const canPreview = !args.preview || Boolean(await call.wait(readyPreview()));
     if (!canPreview && args.preview === 'required') throw new CadError('CAD_PREVIEW_FAILED');
+    const baseline = selection && await measureOriginal(selectedText!, base!.sha256, args.bore, worker.runtime, call);
+    call.check();
     const reply = await call.wait(services.provider.message(services.ownerId, {
-      model: args.model, system: args.bore ? instructions + ' ' + boreInstructions : instructions,
+      model: args.model, system: [instructions, args.bore && boreInstructions, selection && targetedInstructions].filter(Boolean).join(' '),
       messages: [{ role: 'user', content: [...blocks, { type: 'text', text: 'Design request\n' + JSON.stringify(task) }] }],
       ...(max_output_tokens !== undefined ? { maxTokens: max_output_tokens } : {}),
     }, call));
     info = { mode, model: reply.model, stop_reason: reply.stopReason, usage: reply.usage, ...receipt(reply.model, reply.usage, 'off') };
-    if (!completed(reply.stopReason)) return fail('CAD_INCOMPLETE', 'Claude did not complete the source. Nothing was rendered or returned.', info);
+    if (!completed(reply.stopReason)) return fail('CAD_INCOMPLETE', 'Claude did not complete the source. No candidate was rendered or returned.', info);
     call.enter('render');
     const mesh = await render(reply.text, call.signal, worker.runtime);
     call.enter('validation');
-    const validation = validateMesh(mesh, expected_bounds_mm);
+    // For targeted requests, record both sides of a bounds failure before
+    // enforcing the existing hard export gate. Never suppress a regression.
+    const validation = validateMesh(mesh, baseline ? undefined : expected_bounds_mm);
     const bore = args.bore && await checkBore(mesh, args.bore, 'mm', () => call.check());
+    if (baseline && targeted_revision) {
+      const comparison = {
+        ...compareDimensions(baseline, {
+          source_sha256: sha256(Buffer.from(reply.text)), mesh_sha256: bore?.mesh_sha256 ?? sha256(mesh),
+          bounds_mm: validation.bounds_mm, bore,
+        }, targeted_revision.protected_dimensions, expected_bounds_mm),
+        finding_ids: targeted_revision.finding_ids, finding_review: 'not_performed', approval: 'not_granted',
+        guidance: 'Only the listed dimensions were measured. Findings remain unresolved. Keep the original. Offer a separate billed independent_review of the candidate only on request, without previous conclusions.',
+      };
+      info = { ...info, comparison };
+      if (comparison.criteria.bounds?.after.result === 'fail') throw new CadError('CAD_BOUNDS_MISMATCH');
+      validation.expected_bounds_mm = expected_bounds_mm ?? null;
+    }
     let png: Buffer | undefined;
     let preview: { status: 'included'; policy: typeof previewPolicies[number]; mesh_sha256: string;
       width_px: number; height_px: number; views: string[] } |

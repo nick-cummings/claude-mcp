@@ -106,15 +106,19 @@ export type Continuity = {
   base: Handoff['artifacts'];
 };
 
+export function parseHandoff(json: string): Handoff | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { return; }
+  const result = handoffSchema.safeParse(parsed);
+  if (result.success && validLinks(result.data)) return result.data;
+}
+
 // Validate the snapshot and remap *only* the unresolved issues by exact
 // requirement identity before a download, count or billed provider call.
 export function importHandoff(revision: Revision, requirements: string[]): Continuity | undefined {
   if (revision.handoff_json === undefined || revision.prior_findings.length) return;
-  let parsed: unknown;
-  try { parsed = JSON.parse(revision.handoff_json); } catch { return; }
-  const result = handoffSchema.safeParse(parsed);
-  if (!result.success || !validLinks(result.data)) return;
-  const h = result.data;
+  const h = parseHandoff(revision.handoff_json);
+  if (!h) return;
   const indices = new Map(requirements.map((value, i) => [criterionId(value), i + 1]));
   if (indices.size !== requirements.length || h.criteria.length !== requirements.length ||
       h.criteria.some(c => !indices.has(c.id)) ||

@@ -5,7 +5,7 @@ import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Handoff } from '../src/claude/handoff.js';
+import { buildHandoff, type Handoff } from '../src/claude/handoff.js';
 import * as renderer from '../src/cad/render.js';
 import * as previews from '../src/cad/preview-job.js';
 import * as readiness from '../src/cad/readiness.js';
@@ -188,7 +188,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     return { download_url: downloadUrl, file_id: fileId, file_name: fileName, mime_type: mimeType };
   }
   function messageRequests(key: string) { return providerRequests.filter(request => request.key === key && request.path === '/v1/messages'); }
-  function receipt(reference: FileReference, bytes: Buffer, interpretation: string) {
+  function receipt<T extends string>(reference: FileReference, bytes: Buffer, interpretation: T) {
     return { file_id: reference.file_id, file_name: reference.file_name, bytes: bytes.length, sha256: hash(bytes), media_type: reference.mime_type, interpretation };
   }
   const ask = (client: Client, extra: Record<string, unknown> = {}) => client.callTool({ name: 'ask_claude', arguments: { model: model.id, messages: [{ role: 'user', content: 'Review these synthetic model materials.' }], max_output_tokens: 400, ...extra } });
@@ -220,6 +220,17 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
     expect(generation.inputSchema.required).not.toContain('preview');
     expect(generation.inputSchema.properties?.preview).toMatchObject({ enum: ['required', 'best_effort'] });
+    expect(generation.inputSchema.required).not.toContain('targeted_revision');
+    expect(generation.inputSchema.properties?.targeted_revision).toMatchObject({
+      type: 'object', additionalProperties: false,
+      required: expect.arrayContaining(['handoff_json', 'finding_ids', 'protected_dimensions']),
+      properties: {
+        handoff_json: { type: 'string' }, finding_ids: { type: 'array', items: { type: 'string' } },
+        protected_dimensions: { type: 'array', items: { enum: expect.arrayContaining([
+          'bounds', 'center_x', 'center_y', 'diameter', 'through', 'depth', 'min_clear_diameter',
+        ]) } },
+      },
+    });
     const status = await client.callTool({ name: 'get_connection_status', arguments: {} });
     expect(status.structuredContent).toMatchObject({ relay: {
       capabilities: expect.arrayContaining(['cad_preview', 'review_handoff']),
@@ -935,6 +946,133 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(JSON.stringify(request!.body)).not.toContain(ref.download_url);
       expect(JSON.stringify(request!.body)).not.toContain(ref.file_id);
     }
+  });
+
+  const drilled = (x: number, d = 6) =>
+    `difference(){cube(20);translate([${x},10,-1])cylinder(d=${d},h=22,$fn=48);}`;
+
+  function targetFixture(original = drilled(12)) {
+    const bytes = Buffer.from(original);
+    const source = file(bytes, 'part-v1.scad', 'text/plain');
+    const evidence = [{ kind: 'source' as const, attachment: 1, detail: 'CAD source.' }];
+    const issue = 'X lies 2 mm to the right.';
+    const unrelated = randomUUID();
+    const report = {
+      summary: 'Two issues.', limitations: [], evidence_requests: [],
+      requirements: [1, 2].map(id => ({ id, status: 'violated' as const, evidence })),
+      findings: [issue, unrelated].map((issue, i) => ({
+        issue, evidence, requirement_id: i + 1, severity: 'medium' as const, suggested_fix: 'Revise.',
+      })),
+    };
+    const handoff = buildHandoff(report, ['Center the bore.', 'Document the units.'], [receipt(source, bytes, 'text')],
+      { model: model.id, answer: JSON.stringify(report), question: 'Review.', context: undefined });
+    const targeted_revision = {
+      handoff_json: JSON.stringify(handoff), finding_ids: [handoff.findings[0]!.id],
+      protected_dimensions: ['bounds', 'diameter', 'through'],
+    };
+    canaries.add(unrelated);
+    canaries.add(targeted_revision.finding_ids[0]!);
+    // Image attachments produce two provider blocks. Source indices count files.
+    const reference = file(getFixture('marker.png')!.data, 'view.png', 'image/png');
+    const args = { mode: 'revise', description: 'Center the bore.', files: [reference, source],
+      source: { attachment: 2, sha256: hash(bytes) }, bore, targeted_revision };
+    return { args, source, bytes, issue, unrelated };
+  }
+
+  it.each([6, 5])('compares a targeted repair with a %i mm candidate, preserving both versions and billing once', async diameter => {
+    const a = await linked('targeted-repair');
+    const client = await connect(a.tokens.access_token);
+    const { args, source, bytes, issue, unrelated } = targetFixture();
+    const candidate = drilled(10, diameter);
+    await readiness.readyWorker();
+    const render = vi.spyOn(renderer, 'render');
+    intercept.set(a.key, () => {
+      expect(render.mock.calls.map(([source]) => source)).toEqual([bytes.toString()]);
+      return messageStream(candidate);
+    });
+    try {
+      const reply = await cad(client, args);
+      expect(reply.isError).not.toBe(true);
+      expect(render.mock.calls.map(([source]) => source)).toEqual([bytes.toString(), candidate]);
+      const baseline = await render.mock.results[0]!.value;
+      const { content } = reply as { content: Array<{ resource?: { text?: string; blob?: string } }> };
+      expect(content).toHaveLength(3);
+      expect(content[1]!.resource!.text).toBe(candidate);
+      const mesh = Buffer.from(content[2]!.resource!.blob!, 'base64');
+      const sourceHash = hash(Buffer.from(candidate));
+      expect(reply.structuredContent).toMatchObject({
+        status: 'validated', execution: { inference_attempts: 1, phase_ms: { baseline: expect.any(Number) } },
+        artifacts: [{ file_name: 'part-v2.scad', sha256: sourceHash }, { file_name: 'part-v2.stl', sha256: hash(mesh) }],
+        comparison: {
+          base: { source_sha256: hash(bytes), mesh_sha256: hash(baseline) },
+          candidate: { source_sha256: sourceHash, mesh_sha256: hash(mesh) },
+          approval: 'not_granted', finding_ids: args.targeted_revision.finding_ids,
+          guidance: expect.stringMatching(/separate.*independent_review.*on request/),
+          regressions: diameter === 5 ? ['diameter'] : [],
+          criteria: {
+            center_x: { protected: false, change: 'improved', before: { measured: expect.closeTo(12, 4) }, after: { measured: expect.closeTo(10, 4) } },
+            diameter: { protected: true, change: diameter === 5 ? 'regressed' : 'preserved',
+              before: { measured: expect.closeTo(6, 4) }, after: { measured: expect.closeTo(diameter, 4) } },
+            bounds: { protected: true, change: 'preserved' }, through: { protected: true, change: 'preserved' },
+          },
+        },
+      });
+      expect(files.get(source.download_url)).toEqual(bytes);
+      expect(downloads.filter(d => d.url === source.download_url)).toHaveLength(1);
+      const requests = messageRequests(a.key);
+      expect(requests).toHaveLength(1);
+      const sent = JSON.stringify(requests[0]!.body);
+      expect(sent).toContain(issue);
+      expect(sent).toContain(args.targeted_revision.finding_ids[0]!);
+      for (const excluded of [unrelated, 'handoff_json', source.download_url, source.file_id]) expect(sent).not.toContain(excluded);
+    } finally { render.mockRestore(); intercept.delete(a.key); }
+  });
+
+  it('leaves unsupported targeted geometry unverified and withholds a candidate outside the hard bounds', async () => {
+    const a = await linked('targeted-limits');
+    const client = await connect(a.tokens.access_token);
+    const { args } = targetFixture();
+    credentials.get(a.key)!.reply = 'cube(20);';
+    const unknown = await cad(client, { ...args, exports: [] });
+    expect(unknown.structuredContent).toMatchObject({
+      status: 'validated', comparison: { approval: 'not_granted', regressions: [],
+        criteria: { center_x: { change: 'unverified' }, diameter: { change: 'unverified' } } },
+    });
+    expect(unknown.content).toHaveLength(2);
+    credentials.get(a.key)!.reply = 'cube(19);';
+    const rejected = await cad(client, args);
+    expect(rejected).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_BOUNDS_MISMATCH', comparison: { regressions: ['bounds'], criteria: { bounds: { change: 'regressed' } } },
+    } });
+    expect(rejected.content).toHaveLength(1);
+    expect(messageRequests(a.key)).toHaveLength(2);
+  });
+
+  it('rejects stale, invalid or unsafe targeted inputs before billing and never compiles an ordinary revision input', async () => {
+    const a = await linked('targeted-invalid');
+    const client = await connect(a.tokens.access_token);
+    const { args, source } = targetFixture();
+    const start = providerRequests.length, before = downloads.length;
+    const invalid = async (input: Record<string, unknown>, error: string) => {
+      expect(await cad(client, input)).toMatchObject({ isError: true, structuredContent: { error, execution: { inference_attempts: 0 } } });
+    };
+    await invalid({ ...args, targeted_revision: { ...args.targeted_revision, handoff_json: '{' } }, 'CAD_INPUT_INVALID');
+    expect(downloads).toHaveLength(before);
+    const stale = JSON.parse(args.targeted_revision.handoff_json) as Handoff;
+    stale.artifacts[0]!.bytes++;
+    await invalid({ ...args, targeted_revision: { ...args.targeted_revision, handoff_json: JSON.stringify(stale) } }, 'CAD_HASH_MISMATCH');
+    const changed = Buffer.from(drilled(13));
+    files.set(source.download_url, changed);
+    await invalid(args, 'CAD_HASH_MISMATCH');
+    await invalid({ ...args, source: { ...args.source, sha256: hash(changed) } }, 'CAD_INPUT_INVALID');
+    const { targeted_revision, ...legacy } = targetFixture('include <dependency.scad>\ncube(20);').args;
+    await invalid({ ...legacy, targeted_revision }, 'CAD_SOURCE_INVALID');
+    expect(providerRequests).toHaveLength(start);
+    credentials.get(a.key)!.reply = drilled(10);
+    const ordinary = await cad(client, legacy);
+    expect(ordinary.structuredContent).toMatchObject({ status: 'validated' });
+    expect(ordinary.structuredContent).not.toHaveProperty('comparison');
+    expect(messageRequests(a.key)).toHaveLength(1);
   });
 
   it('rejects ambiguous revisions, unsafe filenames, settings, missing evidence and stale hashes before billing', async () => {
