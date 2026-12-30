@@ -3,7 +3,7 @@ import type { CallToolResult, ContentBlock } from '@modelcontextprotocol/sdk/typ
 import { sha256 } from '../fixtures.js';
 import { result } from './results.js';
 
-export function pack(output: string | Buffer, name: string, mimeType: 'text/plain' | 'model/stl' | 'image/png') {
+export function pack(output: string | Buffer, name: string, mimeType: 'text/plain' | 'model/stl' | 'image/png' | 'image/gif') {
   const bytes = typeof output === 'string' ? Buffer.from(output) : output;
   const uri = 'claude-output:///' + randomUUID() + '/' + encodeURIComponent(name);
   const resource = typeof output === 'string' ? { uri, mimeType, text: output } : { uri, mimeType, blob: bytes.toString('base64') };

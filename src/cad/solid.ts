@@ -71,8 +71,9 @@ export function unitAxis(axis: number[]): Vec | undefined {
   return [unit[0]! / norm, unit[1]! / norm, unit[2]! / norm];
 }
 
-// Rigid right-handed rotation in the declared frame.
-export function placeSolid(solid: Solid, t: Transform) {
+// Rendering and measurement must use exactly the same rigid transform
+// and reject the same collapsed geometry. Only measurement needs a BVH.
+export function placeVertices(solid: Solid, t: Transform) {
   const { axis, pivot, angle_degrees, position } = t;
   const direction = unitAxis(axis);
   if (!direction) return;
@@ -90,16 +91,24 @@ export function placeSolid(solid: Solid, t: Transform) {
       position[2]! + c*d + s*(x*b - y*a) + z*dot,
     ];
   });
-  const faces = solid.faces.map(([a,b,c]): Triangle => [points[a]!, points[b]!, points[c]!]);
   // Refuse collapsed facets and transforms that would overflow products
   // used by distance and winding predicates. No rescaling or vertex weld.
   const epsilon = scale * 1e-12;
   if (scale > Math.pow(Number.MAX_VALUE, 1 / 8)) return;
-  for (const [a,b,c] of faces) {
+  for (const [ia,ib,ic] of solid.faces) {
+    const a = points[ia]!, b = points[ib]!, c = points[ic]!;
     const u = b[0]-a[0], v = b[1]-a[1], w = b[2]-a[2];
     const i = c[0]-a[0], j = c[1]-a[1], k = c[2]-a[2];
     if (Math.hypot(v*k-w*j, w*i-u*k, u*j-v*i) <= epsilon * Math.max(Math.hypot(u,v,w), Math.hypot(i,j,k))) return;
   }
+  return { points, epsilon };
+}
+
+export function placeSolid(solid: Solid, t: Transform) {
+  const placed = placeVertices(solid, t);
+  if (!placed) return;
+  const { points, epsilon } = placed;
+  const faces = solid.faces.map(([a,b,c]): Triangle => [points[a]!, points[b]!, points[c]!]);
   const hierarchy = tree(faces, 0, faces.length);
   const boxes = faces.map(([a,b,c]): Box => ({
     min: [Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]), Math.min(a[2], b[2], c[2])],

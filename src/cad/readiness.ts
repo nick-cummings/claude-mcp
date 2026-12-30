@@ -1,5 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
+import { camera, type ScenePart } from './scene.js';
+import { Gif } from './gif.js';
 import { assessPrint, withTolerance } from './print.js';
 import { assessPair } from './assembly.js';
 import { measureMotion } from './motion.js';
@@ -175,12 +177,38 @@ export function readyPrint() {
   });
 }
 
+async function probeVisualization() {
+  const solid = prepareSolid(getFixture('cube.stl')!.data);
+  const pose = { pivot: [0,0,0], axis: [0,0,1], position: [0,0,0], angle_degrees: 0 };
+  const parts: ScenePart[] = [{ solid, pose, role: 'a' }, { solid, pose: { ...pose, position: [22,0,0] }, role: 'b' }];
+  const cam = await camera(parts,'top',{ kind: 'translation', offset_mm: [10,0,0] },1,[0,1],104,60,async () => {});
+  const gif = new Gif(104,60,MAX_MCP_RESPONSE_BYTES);
+  for (const t of [0,1]) {
+    const pixels = new Uint32Array(104*60);
+    await cam.render(t,pixels);
+    if (!pixels[30*104+20] || Boolean(pixels[30*104+51]) !== (t===0)) throw new Error('Unexpected assembly frame');
+    gif.add(pixels,10);
+  }
+  const bytes = gif.finish();
+  if (bytes.toString('ascii',0,6) !== 'GIF89a' || bytes.at(-1) !== 59) throw new Error('Invalid GIF');
+  return { frames: 2, bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+let visualProbe: Promise<Awaited<ReturnType<typeof probeVisualization>> | null> | undefined;
+export function readyVisualization() {
+  return visualProbe ??= probeVisualization().catch(() => {
+    visualProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore, clearance, motion, assembly, print] = await Promise.all([
-    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(), readyPrint(),
+  const [check, sample, slice, bore, clearance, motion, assembly, print, visualization] = await Promise.all([
+    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(), readyPrint(), readyVisualization(),
   ]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    visualization: { ready: Boolean(visualization), sample: visualization, timeout_ms: RENDER_MS, provider_calls: 0 },
     print: { ready: Boolean(print), sample: print, timeout_ms: RENDER_MS, provider_calls: 0 },
     assembly: { ready: Boolean(assembly), sample: assembly, timeout_ms: RENDER_MS, provider_calls: 0 },
     motion: { ready: Boolean(motion), sample: motion, timeout_ms: RENDER_MS, provider_calls: 0 },

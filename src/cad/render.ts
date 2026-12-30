@@ -10,6 +10,10 @@ export const MAX_MESH_BYTES = Math.floor(MAX_MCP_RESPONSE_BYTES / 4) * 3;
 export const RENDER_MS = 30_000;
 
 const reasons = {
+  CAD_VISUAL_INVALID: 'Select a distinct pair of known parts. Animation needs nonzero motion. Check each pose and its numerical range.',
+  CAD_VISUAL_UNAVAILABLE: 'The assembly renderer did not pass its readiness check.',
+  CAD_VISUAL_TIMEOUT: 'The assembly rendering exceeded its 30 second budget. Request a still or simplify the geometry.',
+  CAD_VISUAL_FAILED: 'The assembly could not be projected reliably. Check the view and the scale of the parts.',
   CAD_PRINT_INVALID: 'Check the profile limits and part names. Probes require a wall minimum. Motion and assembly gap requirements need at least two parts.',
   CAD_PRINT_UNAVAILABLE: 'The local print checker did not pass its readiness check.',
   CAD_ASSEMBLY_INVALID: 'Match files to unique part names. Use one transform per named part and one rule per distinct pair. Endpoint rules require the moving part.',

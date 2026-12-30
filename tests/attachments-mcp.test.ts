@@ -217,6 +217,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(tools.map(tool => tool.name).sort()).toEqual([
       'ask_claude', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'check_cad_print',
       'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models',
+      'visualize_cad_assembly',
     ]);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
@@ -294,8 +295,21 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
         properties: { axis: { enum: ['x', 'y', 'z'] }, at_mm: { type: 'array' } },
       } },
     });
+    const visual = tools.find(t => t.name === 'visualize_cad_assembly')!;
+    expect(visual._meta).toEqual(assembly._meta);
+    expect(visual.annotations).toEqual(assembly.annotations);
+    expect(visual.inputSchema.required?.slice().sort()).toEqual(['files', 'parts']);
+    expect(visual.inputSchema.properties).toMatchObject({
+      files: { type: 'array', minItems: 2 }, parts: { type: 'array', minItems: 2 },
+      transforms: { type: 'array' }, rules: { type: 'array' }, required_gap_mm: { type: 'number', minimum: 0 },
+      focus: { type: 'array', minItems: 2, maxItems: 2 },
+      animation: { type: 'boolean' }, output_name: { type: 'string' },
+      view: { enum: ['isometric', 'top', 'front', 'right'] },
+      surface_tolerance_mm: { type: 'number', minimum: 0 },
+    });
     const profile = print.inputSchema.properties!.profile as { properties: Record<string, unknown> };
     expect(status.structuredContent).toMatchObject({ relay: { tool_requirements: {
+      cad_visualization: { tool: visual.name, arguments: Object.keys(visual.inputSchema.properties!) },
       cad_motion: { tool: motion.name, arguments: Object.keys(motion.inputSchema.properties!) },
       cad_assembly: { tool: assembly.name, arguments: Object.keys(assembly.inputSchema.properties!) },
       cad_print: { tool: print.name, arguments: Object.keys(print.inputSchema.properties!), profile_fields: Object.keys(profile.properties) },
@@ -696,6 +710,133 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
     } });
     expect(JSON.stringify(stale)).not.toMatch(/signed-url-canary|file-canary|claude-output:/);
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  const visualize = (client: Client, args: Record<string, unknown>) =>
+    client.callTool({ name: 'visualize_cad_assembly', arguments: args });
+
+  it('delivers a verified PNG and optional GIF for the measured violation without hiding other pair results', async () => {
+    const a = await linked('visualize');
+    const client = await connect(a.tokens.access_token);
+    const args = assemblyFixture();
+    const [body, lid, guide] = args.transforms;
+    const transforms = [body!, lid!, { ...guide!, position: [60, 20.5, 1] }];
+    const before = providerRequests.length;
+    const stem = 'Guide ' + randomUUID();
+    canaries.add(stem);
+    const run = async (extra: Record<string, unknown>) => {
+      const start = downloads.length;
+      const reply = await visualize(client, { ...args, transforms, output_name: stem, ...extra });
+      expect(reply.isError).not.toBe(true);
+      const { content, structuredContent: data } = reply as {
+        content: Array<{ type: string; text?: string; resource?: { uri: string; mimeType: string; blob: string } }>;
+        structuredContent: {
+          artifacts: Array<{ file_name: string; uri: string; mime_type: string; bytes: number; sha256: string }>;
+          visualization: { t: number };
+          pairs: Array<{ violation: { t: number; gap_mm: number } }>;
+        };
+      };
+      expect(JSON.parse(content[0]!.text!)).toEqual(data);
+      expect(data).toMatchObject({
+        status: 'checked', result: 'fail', summary: { pass: 2, fail: 1, unverified: 0 },
+        parts: args.parts.map(part => ({ ...part, bytes: 684, triangle_count: 12 })),
+        pairs: [
+          { parts: ['body', 'lid'], result: 'pass' },
+          { parts: ['body', 'guide'], result: 'pass' },
+          { parts: ['lid', 'guide'], result: 'fail', violation: { witness: { a: expect.any(Array), b: expect.any(Array) } } },
+        ],
+        execution: { inference_attempts: 0, inference: 'not_sent' },
+      });
+      expect(JSON.stringify(reply)).not.toMatch(/signed-url-canary|file-canary|https?:\/\//);
+      expect(downloads.slice(start).map(d => d.url).sort()).toEqual(args.files.map(f => f.download_url).sort());
+      const formats: [string, string, string][] = [['-report.png', 'image/png', '89504e470d0a1a0a']];
+      if (extra.animation) formats.push(['-motion.gif', 'image/gif', '474946383961']);
+      expect(data.artifacts).toHaveLength(formats.length);
+      expect(content).toHaveLength(1 + formats.length);
+      for (const [i, [suffix, mime, signature]] of formats.entries()) {
+        const item = data.artifacts[i]!;
+        const matches = content.filter(b => b.resource?.uri === item.uri);
+        expect(matches).toHaveLength(1);
+        expect(matches[0]).toMatchObject({ type: 'resource', resource: { mimeType: mime } });
+        expect(decodeURIComponent(new URL(item.uri).pathname.split('/').at(-1)!)).toBe(stem + suffix);
+        const blob = matches[0]!.resource!.blob;
+        const bytes = Buffer.from(blob, 'base64');
+        expect(bytes.toString('hex', 0, signature.length / 2)).toBe(signature);
+        expect(item).toMatchObject({ file_name: stem + suffix, mime_type: mime, bytes: bytes.length, sha256: hash(bytes) });
+        expect(JSON.stringify(data)).not.toContain(blob);
+      }
+      return data;
+    };
+    const animated = await run({ animation: true, view: 'top' });
+    const { t, gap_mm } = animated.pairs[2]!.violation;
+    // Moving X starts at 100 and approaches the guide at X=80 with a 0.5 mm side gap.
+    expect(t).toBeGreaterThan(0);
+    expect(t).toBeLessThan(0.25);
+    expect(gap_mm).toBeLessThan(1);
+    expect(gap_mm).toBeCloseTo(Math.hypot(20 - 80 * t, 0.5), 8);
+    expect(animated.visualization).toMatchObject({ status: 'rendered', parts: ['lid', 'guide'], t, view: 'top' });
+    const focused = await run({ focus: ['guide', 'body'], view: 'front' });
+    expect(focused.visualization).toMatchObject({ status: 'rendered', parts: ['body', 'guide'], view: 'front' });
+    expect(focused.artifacts[0]!.sha256).not.toBe(animated.artifacts[0]!.sha256);
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('uses the adjusted static gap and withholds visuals when the assembly alignment is unknown', async () => {
+    const a = await linked('visualize-static');
+    const client = await connect(a.tokens.access_token);
+    const { files, parts, units, frame, transforms } = motionFixture();
+    const args = { files, parts, units, frame, transforms, required_gap_mm: 1.9, surface_tolerance_mm: 0.1 };
+    const before = providerRequests.length;
+    const checked = await visualize(client, args);
+    expect(checked.structuredContent).toMatchObject({
+      status: 'checked', result: 'fail', artifacts: [{ mime_type: 'image/png' }],
+      visualization: { status: 'rendered', parts: ['body', 'lid'], view: 'isometric' },
+      pairs: [{ result: 'fail', gap_mm: 2, required_gap_mm: 2.1, residual_gap_mm: 1.8 }],
+      execution: { inference_attempts: 0 },
+    });
+    for (const missing of [{ frame: undefined }, { units: undefined }, { transforms: transforms.slice(1) }]) {
+      const reply = await visualize(client, { ...args, ...missing });
+      expect(reply.isError).not.toBe(true);
+      expect(reply.structuredContent).toMatchObject({ result: 'unverified', artifacts: [],
+        visualization: { status: 'unverified', reason: expect.any(String) }, execution: { inference_attempts: 0 } });
+      expect(reply.content).toMatchObject([{ type: 'text' }]);
+      expect(JSON.stringify(reply)).not.toMatch(/claude-output:|signed-url-canary|file-canary/);
+    }
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('rejects unauthorized, invalid, unavailable or stale visualizations without inference or partial images', async () => {
+    const a = await linked('visualize-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = motionFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const unauthorized = await localFetch(origin + '/claude/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'visualize_cad_assembly', arguments: args } }),
+    });
+    expect(unauthorized.status).toBe(401);
+    const run = (extra: Record<string, unknown>) => visualize(client, { ...args, ...extra });
+    for (const invalid of [{ model: model.id }, { view: 'unknown' }, { focus: ['body'] }, { animation: 'yes' },
+      { output_name: '../private' }, { surface_tolerance_mm: -1 }, { witness: [0, 0, 0] }]) {
+      expect((await run(invalid)).isError).toBe(true);
+    }
+    for (const invalid of [{ motion: undefined, animation: true }, { focus: ['lid', 'lid'] }, { focus: ['body', 'absent'] }]) {
+      expect(await run(invalid)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_VISUAL_INVALID' } });
+    }
+    const probe = vi.spyOn(readiness, 'readyVisualization').mockResolvedValue(null);
+    try {
+      expect(await run({})).toMatchObject({ isError: true, structuredContent: { error: 'CAD_VISUAL_UNAVAILABLE' } });
+      expect(downloads).toHaveLength(start);
+      const legacy = await client.callTool({ name: 'check_cad_assembly', arguments: args });
+      expect(legacy.structuredContent).toMatchObject({ status: 'checked', result: 'pass' });
+    } finally { probe.mockRestore(); }
+    const stale = await run({ files: [...args.files].reverse(), animation: true });
+    expect(stale).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
+    } });
+    expect(stale.content).toHaveLength(1);
+    expect(JSON.stringify(stale)).not.toMatch(/signed-url-canary|file-canary|claude-output:|artifacts/);
     expect(providerRequests).toHaveLength(before);
   });
 

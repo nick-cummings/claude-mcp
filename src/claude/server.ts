@@ -18,6 +18,8 @@ import { cadStatus } from '../cad/readiness.js';
 import { bounded, RelayOutputError, result } from './results.js';
 import { generateCad, generationSchema, previewPolicies } from './generation.js';
 import { targetedRevisionSchema } from './targeted.js';
+import { sceneViews } from '../cad/scene.js';
+import { visualizationSchema, visualizeCadAssembly } from './visualization.js';
 import { printProfileSchema } from '../cad/print.js';
 import { checkCadPrint, printSchema } from './print.js';
 import { assemblySchema, checkCadAssembly, contactTimes, ruleSchema } from './assembly.js';
@@ -91,6 +93,7 @@ export function createClaudeServer(options: {
       'Report incomplete output or failed delivery. Never link a claude-output: URI.',
       'Check execution.inference on a failure. An unknown outcome may incur charges. Never automatically repeat an inference after a timeout, cancellation or lost response.',
       'For an authorized existing model use inspect_cad without inference. Only select openscad for explicitly requested compilation of self-contained SCAD. Never send inspection evidence to Claude automatically.',
+      'For a visual assembly report check relay.tool_requirements.cad_visualization. Use visualize_cad_assembly with explicit placements. Follow delivery for PNG and GIF. Report all failed or unresolved pairs. Animation samples cannot certify a sweep.',
       'Check relay.tool_requirements.cad_print before check_cad_print. Use declared printer and material limits, not guessed presets. Original STL orientation is for printing, transforms are for assembly. Report all failures and unknowns. A probe is local and a profile pass cannot guarantee a physical print.',
       'Check relay.tool_requirements.cad_assembly before check_cad_assembly. Use explicit part placements. Apply allow_touch only to a caller-designated pair and time. Report every failing or unresolved pair. No rule authorizes penetration.',
       'Check relay.tool_requirements.cad_motion before check_cad_motion. Require aligned STL parts and explicit starting transforms. Report coverage, conservative bound or witnessed violation. A partial or unresolved check cannot certify motion.',
@@ -161,6 +164,7 @@ export function createClaudeServer(options: {
             fields: Object.keys(targetedRevisionSchema.shape), dimensions: dimensionNames },
           review_handoff: { tools: ['ask_claude', 'estimate_claude_request'], schema_version: 1,
             revision_fields: ['handoff_json', 'declined_request_ids'] },
+          cad_visualization: { tool: 'visualize_cad_assembly', arguments: Object.keys(visualizationSchema.shape), views: sceneViews },
           cad_print: { tool: 'check_cad_print', arguments: Object.keys(printSchema.shape),
             units: printSchema.shape.units.unwrap().options, profile_fields: Object.keys(printProfileSchema.shape),
             probe_fields: Object.keys(printSchema.shape.wall_probes.unwrap().element.shape) },
@@ -181,6 +185,7 @@ export function createClaudeServer(options: {
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
         capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'review_handoff', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
+          ...(cad.visualization.ready ? ['cad_visualization'] : []),
           ...(cad.print.ready ? ['cad_print'] : []),
           ...(cad.assembly.ready ? ['cad_assembly'] : []),
           ...(cad.motion.ready ? ['cad_motion'] : []),
@@ -392,6 +397,15 @@ export function createClaudeServer(options: {
     annotations: { ...readonly, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => execute(extra, call => checkCadPrint(args, {
+    publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
+  }, call), 'cad'));
+  server.registerTool('visualize_cad_assembly', {
+    title: 'Visualize assembly clearance and motion',
+    description: 'Measure all pairs from aligned binary STLs. Return an annotated PNG of a selected pair and optionally a sampled GIF with the evidence pose. Report unresolved results separately. No Claude call or source execution. Verify artifact receipts before saving and linking.',
+    inputSchema: visualizationSchema,
+    annotations: { ...readonly, openWorldHint: true },
+    _meta: fileMeta,
+  }, (args, extra) => execute(extra, call => visualizeCadAssembly(args, {
     publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
   }, call), 'cad'));
   return server;
