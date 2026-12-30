@@ -1,7 +1,8 @@
 import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { clearanceMethod, measureClearance, unverified } from '../cad/clearance.js';
-import { readyClearance } from '../cad/readiness.js';
+import { measureMotion, motionMethod, MotionBudgetExceeded, unknownMotion } from '../cad/motion.js';
+import { readyClearance, readyMotion } from '../cad/readiness.js';
 import { CadError, MAX_MESH_BYTES, RENDER_MS } from '../cad/render.js';
 import { placeSolid, prepareSolid, type Solid, type Transform } from '../cad/solid.js';
 import { sha256 } from '../fixtures.js';
@@ -20,7 +21,7 @@ export const transformSchema = z.strictObject({
   angle_degrees: z.number().describe('Right-handed rotation about the axis through the pivot, in degrees.'),
   position: vector.describe('XYZ position of this pivot in the shared frame, in mm.'),
 });
-export const clearanceSchema = z.strictObject({
+const pair = {
   files: z.array(fileSchema).length(2).describe('Two authorized binary STLs, in the same order as parts. No source execution.'),
   parts: z.array(z.strictObject({
     name: label,
@@ -29,17 +30,34 @@ export const clearanceSchema = z.strictObject({
   frame: label.optional().describe('Name the shared right-handed Cartesian frame. Omit if alignment is unknown.'),
   units: z.enum(['mm']).optional().describe('Declare mm only if both files and all transforms use millimeters. No rescaling.'),
   required_gap_mm: z.number().nonnegative().optional().describe('Minimum acceptable separation in mm. Omit for a positive gap of any resolved size.'),
+};
+export const motionSchema = z.strictObject({
+  ...pair,
+  transforms: z.array(transformSchema).max(2).optional().describe('Starting pose of both parts in the shared frame. Missing transforms leave the sweep unverified.'),
+  motion: z.union([
+    z.strictObject({ part: label, kind: z.literal('rotation'),
+      angle_degrees: z.number().describe('Signed additional rotation around the starting axis through the placed pivot. No shortest-path wrapping.') }),
+    z.strictObject({ part: label, kind: z.literal('translation'),
+      offset_mm: vector.describe('Signed XYZ displacement in the shared frame. Orientation stays fixed.') }),
+  ]).describe('One rigid part moves continuously from its starting pose. The other stays fixed.'),
+});
+export const clearanceSchema = z.strictObject({
+  ...pair,
   poses: z.array(z.strictObject({
     name: label,
     transforms: z.array(transformSchema).max(2).optional().describe('Each pose is independent. Missing transforms leave this pose unverified.'),
   })).min(1).describe('Distinct named poses to measure. No interpolation or continuous sweep.'),
 });
 type Input = z.infer<typeof clearanceSchema>;
+type MotionInput = z.infer<typeof motionSchema>;
 type Pose = Input['poses'][number];
 
-function checkNames({ parts, poses }: Input) {
+function checkNames(args: Input | MotionInput) {
+  const { parts } = args;
+  const poses = 'poses' in args ? args.poses : [args];
   const names = new Set(parts.map(p => p.name));
-  if (names.size !== 2 || new Set(poses.map(p => p.name)).size !== poses.length) throw new CadError('CAD_ALIGNMENT_INVALID');
+  if (names.size !== 2 || ('motion' in args ? !names.has(args.motion.part)
+    : new Set(args.poses.map(p => p.name)).size !== args.poses.length)) throw new CadError('CAD_ALIGNMENT_INVALID');
   for (const { transforms = [] } of poses) {
     if (transforms.some(t => !names.has(t.part)) || new Set(transforms.map(t => t.part)).size !== transforms.length) {
       throw new CadError('CAD_ALIGNMENT_INVALID');
@@ -75,11 +93,13 @@ async function checkPose(args: Input, pose: Pose, place: ReturnType<typeof place
 
 // No provider, owner ID or compiler in this path. Each file is downloaded,
 // pinned and validated once. Only measurements leave the request.
-export function checkCadClearance(args: Input, options: AttachmentOptions, call: Execution) {
+function checkPair(args: Input | MotionInput, options: AttachmentOptions, call: Execution) {
   return withCadSlot(async () => {
     checkNames(args);
     call.enter('cad_setup');
-    if (!await call.wait(readyClearance())) throw new CadError('CAD_CLEARANCE_UNAVAILABLE');
+    if ('motion' in args) {
+      if (!await call.wait(readyMotion())) throw new CadError('CAD_MOTION_UNAVAILABLE');
+    } else if (!await call.wait(readyClearance())) throw new CadError('CAD_CLEARANCE_UNAVAILABLE');
     const solids: Solid[] = [], parts = [];
     for (const [i, part] of args.parts.entries()) {
       call.enter('attachments');
@@ -96,7 +116,25 @@ export function checkCadClearance(args: Input, options: AttachmentOptions, call:
     async function step() {
       await setImmediate();
       call.check();
-      if (performance.now() >= end) throw new CadError('CAD_CLEARANCE_TIMEOUT');
+      if (performance.now() >= end) {
+        if ('motion' in args) throw new MotionBudgetExceeded();
+        throw new CadError('CAD_CLEARANCE_TIMEOUT');
+      }
+    }
+    const common = { status: 'checked', frame: args.frame ?? null, units: args.units ?? null, parts, required_gap_mm: args.required_gap_mm ?? 0 };
+    if ('motion' in args) {
+      const { motion, transforms = [] } = args;
+      const index = parts.findIndex(p => p.name === motion.part);
+      const moving = transforms.find(t => t.part === motion.part);
+      const fixed = transforms.find(t => t.part !== motion.part);
+      const report = !args.frame || !args.units ? unknownMotion('Declare a common frame and millimeters for both inputs.')
+        : !moving || !fixed ? unknownMotion('A starting transform for each named part is required. No identity pose inferred.')
+        : await measureMotion(solids[1-index]!, fixed, solids[index]!, moving, motion, index === 0, common.required_gap_mm, step);
+      call.enter('delivery');
+      return result({
+        ...common, transforms, motion, ...report, method: motionMethod,
+        limitations: 'Time t is the fraction of signed travel. verified_until ends the certified prefix. A violation is a measured example, not necessarily first contact. Witness a and b follow file order. A passing lower bound is not the exact minimum. Rigid meshes only. No self-intersection certification, contact exemptions, flex or print-fit prediction.',
+      });
     }
     const place = solids.map(placer);
     const poses = [];
@@ -112,9 +150,16 @@ export function checkCadClearance(args: Input, options: AttachmentOptions, call:
     }
     call.enter('delivery');
     return result({
-      status: 'checked', frame: args.frame ?? null, units: args.units ?? null, parts, required_gap_mm: args.required_gap_mm ?? 0,
-      method: clearanceMethod, poses,
+      ...common, method: clearanceMethod, poses,
       limitations: 'Only supplied poses of the declared rigid meshes. Witness points a and b follow file order in the common frame. Zero gap is not penetration depth. No continuous sweep, self-intersection certification, material, tolerance or print-fit prediction.',
     });
   });
+}
+
+export function checkCadClearance(args: Input, options: AttachmentOptions, call: Execution) {
+  return checkPair(args, options, call);
+}
+
+export function checkCadMotion(args: MotionInput, options: AttachmentOptions, call: Execution) {
+  return checkPair(args, options, call);
 }

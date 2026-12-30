@@ -72,6 +72,7 @@ inference check.
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
+| `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -245,6 +246,17 @@ pose unverified. The relay checks the meshes without calling Claude.
 Read each pose's result and witness coordinates. A clear pose says nothing
 about angles between samples or the fit of a physical print.
 
+## Check a hinge or slide throughout its travel
+
+Use [`check_cad_motion`](docs/M16-MOTION.md) with the starting placement
+of each part and the moving part's signed angle or displacement. The relay
+checks the full interval, including positions between clear endpoints. A
+pass gives a conservative lower bound on the gap. For a failure, compare
+`verified_until` with `violation.t` to locate the transition. Both are
+fractions of the requested travel. Unresolved contact stays unverified
+when no positive margin was requested. This rigid check cannot predict
+how a spring catch will flex.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -355,6 +367,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M13 review handoffs and evidence across revisions](docs/M13-HANDOFF.md)
 - [M14 targeted CAD revisions and regression checks](docs/M14-TARGETED.md)
 - [M15 clearance between two parts at specified poses](docs/M15-CLEARANCE.md)
+- [M16 continuous hinge and slide checks](docs/M16-MOTION.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
