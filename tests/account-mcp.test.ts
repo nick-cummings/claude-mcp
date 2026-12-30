@@ -271,7 +271,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     expect(provider.requests.filter(request => request.key === connection.key).map(request => request.path)).toEqual(['/v1/models']);
     expect(JSON.stringify(connection.tokens)).not.toContain(connection.key);
     const client = await connectMcp(connection.tokens.access_token);
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude', 'generate_cad', 'inspect_cad']);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude', 'generate_cad', 'inspect_cad', 'check_cad_clearance']);
     expect(await client.callTool({ name: 'get_connection_status', arguments: {} })).toMatchObject({ structuredContent: { connected: true, credential: { status: 'ready' } } });
     expect(await client.callTool({ name: 'list_claude_models', arguments: {} })).toMatchObject({ structuredContent: { models: [{ id: model.id, maxTokens: model.max_tokens }] } });
     expect(await ask(client)).toMatchObject({ structuredContent: { text: 'Response for complete-flow', usage: { inputTokens: 12, outputTokens: 9 } } });
@@ -292,15 +292,27 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M14', version: '0.14.0', claude_configured: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M15', version: '0.15.0', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
-      connected: true, relay: { version: '0.14.0', cad: { ready: true, cube_check: { triangle_count: 12, volume_mm3: 8000 } }, capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review', 'evidence_requests', 'revision_review', 'execution_receipts', 'openscad_generation', 'validated_binary_stl', 'targeted_revision']),
-        tool_requirements: { targeted_revision: {
-          tool: 'generate_cad', argument: 'targeted_revision',
-          fields: ['handoff_json', 'finding_ids', 'protected_dimensions'],
-          dimensions: ['bounds', 'center_x', 'center_y', 'diameter', 'through', 'depth', 'min_clear_diameter'],
-        } },
+      connected: true, relay: {
+        version: '0.15.0',
+        cad: { ready: true, cube_check: { triangle_count: 12, volume_mm3: 8000 },
+          clearance: { ready: true, provider_calls: 0, sample: { gap_mm: 2, collision: true } } },
+        capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens',
+          'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review',
+          'evidence_requests', 'revision_review', 'execution_receipts', 'openscad_generation', 'validated_binary_stl',
+          'targeted_revision', 'cad_clearance']),
+        tool_requirements: {
+          cad_clearance: { tool: 'check_cad_clearance', units: ['mm'],
+            arguments: ['files', 'parts', 'frame', 'units', 'required_gap_mm', 'poses'],
+            transform_fields: ['part', 'pivot', 'axis', 'angle_degrees', 'position'] },
+          targeted_revision: {
+            tool: 'generate_cad', argument: 'targeted_revision',
+            fields: ['handoff_json', 'finding_ids', 'protected_dimensions'],
+            dimensions: ['bounds', 'center_x', 'center_y', 'diameter', 'through', 'depth', 'min_clear_diameter'],
+          },
+        },
       },
       management: { windowOpen: true, actions: ['replace_key', 'delete_connection'], requiresSetupBrowser: true, needsAttention: false },
       oauth: { lastRefreshedAt: null }, credential: { validationIntervalMs: 86400000, revalidationDue: false },

@@ -71,6 +71,7 @@ inference check.
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review with JSON handoff and requested UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
+| `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -209,7 +210,7 @@ validation scope and verification of downloads. STEP remains future work.
 
 ## Check a bore
 
-Add [`bore`](docs/M12-BORE.md) to either CAD tool to test one straight,
+Add [`bore`](docs/M12-BORE.md) to `generate_cad` or `inspect_cad` to test one straight,
 Z-aligned hole in the validated mesh. Supply its XY center, nominal diameter,
 through or blind condition, tolerances and, for a blind hole, depth from
 the top. To check whether a round pin can fit geometrically, also specify
@@ -232,6 +233,17 @@ Read `comparison` to see how each check changed. A centered bore can still
 shrink from 6 mm to 5 mm. The report shows both the improvement in position
 and the regression in diameter. Keep the original and decide whether to adopt
 the candidate. An independent review requires a separate request.
+
+## Check clearance between two parts
+
+Use [`check_cad_clearance`](docs/M15-CLEARANCE.md) to see where a lid and
+body meet at specific hinge angles. Supply two binary STLs in millimeters,
+name the shared frame and place both parts explicitly at each pose. Set
+`required_gap_mm` to check a design margin. Missing alignment leaves the
+pose unverified. The relay checks the meshes without calling Claude.
+
+Read each pose's result and witness coordinates. A clear pose says nothing
+about angles between samples or the fit of a physical print.
 
 ## Stored state and key lifecycle
 
@@ -342,6 +354,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M12 dimensional checks for a Z-aligned bore](docs/M12-BORE.md)
 - [M13 review handoffs and evidence across revisions](docs/M13-HANDOFF.md)
 - [M14 targeted CAD revisions and regression checks](docs/M14-TARGETED.md)
+- [M15 clearance between two parts at specified poses](docs/M15-CLEARANCE.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
