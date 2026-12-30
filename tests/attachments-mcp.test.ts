@@ -21,9 +21,12 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'x-should-retry': 'false' } });
 const requestUrl = (input: Parameters<typeof fetch>[0]) => typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
-function messageStream(text: string, stopReason = 'end_turn') {
+type SimulatedUsage = { modelId: string; input: number; write: number; read: number };
+function messageStream(text: string, stopReason = 'end_turn', measured?: SimulatedUsage) {
+  const usage = { input_tokens: measured?.input ?? 12, output_tokens: 0,
+    cache_creation_input_tokens: measured?.write ?? 0, cache_read_input_tokens: measured?.read ?? 0 };
   const events = [
-    { type: 'message_start', message: { id: 'msg-attachments-test', type: 'message', role: 'assistant', content: [], model: model.id, stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 0 } } },
+    { type: 'message_start', message: { id: 'msg-attachments-test', type: 'message', role: 'assistant', content: [], model: measured?.modelId ?? model.id, stop_reason: null, stop_sequence: null, usage } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
     { type: 'content_block_stop', index: 0 },
@@ -45,7 +48,7 @@ type RpcReply = { jsonrpc: '2.0'; id: string | number; result?: { isError?: bool
 describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews over authenticated HTTP and PostgreSQL', { timeout: 30_000 }, () => {
   const schema = `attachments_http_${randomUUID().replaceAll('-', '')}`;
   const clients: Client[] = [];
-  const credentials = new Map<string, { reply: string; workspaceId?: string; stopReason?: string }>();
+  const credentials = new Map<string, { reply: string; workspaceId?: string; stopReason?: string; measured?: SimulatedUsage }>();
   const providerRequests: ProviderRequest[] = [];
   const downloads: Array<{ url: string; maxBytes: number; publicOrigin?: string }> = [];
   const files = new Map<string, Buffer | Error>();
@@ -69,7 +72,11 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(workspaceId).toBe(credential.workspaceId ?? null);
     if (url.pathname === '/v1/models') return json({ data: [model], has_more: false, first_id: model.id, last_id: model.id });
     if (url.pathname === `/v1/models/${model.id}`) return json(model);
-    if (url.pathname === '/v1/messages') return messageStream(credential.reply, credential.stopReason);
+    if (url.pathname === '/v1/messages/count_tokens') {
+      const messages = body!.messages as ProviderMessage[];
+      return json({ input_tokens: messages.at(-1)!.content.length === 2 ? 5000 : 5100 });
+    }
+    if (url.pathname === '/v1/messages') return messageStream(credential.reply, credential.stopReason, credential.measured);
     throw new Error('Unexpected synthetic provider endpoint.');
   };
   const downloader: Downloader = async (url, options) => {
@@ -193,7 +200,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     return { text, json: JSON.parse(text) as RpcReply | RpcReply[] };
   }
 
-  it('publishes native file parameters without changing the three-tool surface or unauthenticated access', async () => {
+  it('publishes native file parameters on both prompt tools without changing unauthenticated access', async () => {
     const connection = await linked('metadata');
     const client = await connect(connection.tokens.access_token);
     const beforeProvider = providerRequests.length, beforeDownloads = downloads.length;
@@ -201,8 +208,15 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     // A client may display only the beginning of the server instructions.
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
-    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'get_connection_status', 'list_claude_models']);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'get_connection_status', 'list_claude_models']);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
+    const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
+    expect(estimate._meta).toEqual(tool._meta);
+    expect(estimate.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+    expect(estimate.inputSchema.properties).toEqual(Object.fromEntries(
+      Object.entries(tool.inputSchema.properties!).filter(([key]) => key !== 'output_file')));
+    expect(estimate.inputSchema.properties?.cache).toMatchObject({ enum: ['off', '5m', '1h'] });
+    expect(estimate.inputSchema.properties?.context).toMatchObject({ type: 'string' });
     expect(tool._meta).toMatchObject({ 'openai/fileParams': ['files'], securitySchemes: [{ type: 'oauth2', scopes: ['claude:interact'] }] });
     expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['model', 'messages']));
     expect(tool.inputSchema.required).not.toContain('mode');
@@ -231,6 +245,132 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     messages: [{ role: 'user', content: 'Assess the supplied design against the requirements.' }],
   };
   const reportFile = { file_name: 'review.json', mime_type: 'application/json' };
+
+  it('compares separate cold and warm receipts to one preflight at the same output budget', async () => {
+    const a = await linked('paired');
+    const client = await connect(a.tokens.access_token);
+    const args = { model: 'claude-haiku-4-5', context: 'synthetic large reference',
+      files: [file(Buffer.from('cube(20);'), 'part.scad', 'text/plain')], cache: '5m', max_output_tokens: 10,
+      messages: [{ role: 'user', content: 'Answer briefly.' }] };
+    const quote = await client.callTool({ name: 'estimate_claude_request', arguments: args });
+    expect(quote.structuredContent).toMatchObject({ estimate: { pricing: {
+      cold: { totalUsd: 0.0064 }, warm: { totalUsd: 0.00065 },
+    } } });
+    const modelId = 'claude-haiku-4-5-20251001';
+    for (const [result, write, read, totalUsd] of [['write', 5000, 0, 0.006395], ['read', 0, 5000, 0.000645]] as const) {
+      credentials.get(a.key)!.measured = { modelId, input: 100, write, read };
+      const response = await ask(client, args);
+      expect(response.structuredContent).toMatchObject({
+        model: modelId, cache: { requested: '5m', result, totalInputTokens: 5100 },
+        usage: { inputTokens: 100, cacheCreationInputTokens: write, cacheReadInputTokens: read, outputTokens: 9 },
+        cost: { status: 'estimated', basis: 'reported_usage', totalUsd },
+      });
+    }
+    const calls = messageRequests(a.key);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.body).toMatchObject({ model: args.model, max_tokens: 10 });
+    expect(calls[1]!.body).toEqual(calls[0]!.body);
+  });
+
+  it('counts the exact review prompt and its stable prefix without creating a message, file or review', async () => {
+    const connection = await linked('estimate', 'synthetic-estimate');
+    const client = await connect(connection.tokens.access_token);
+    const bytes = Buffer.from('cube(20);');
+    const input = file(bytes, 'p.scad', 'text/plain');
+    const context = `private-context-${randomUUID()}`;
+    canaries.add(context);
+    const args = { model: 'claude-haiku-4-5-20251001', ...review, context, files: [input], cache: '1h', max_output_tokens: 42 };
+    const before = providerRequests.length;
+    const result = await client.callTool({ name: 'estimate_claude_request', arguments: args });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      model: args.model, attachments: [receipt(input, bytes, 'text')],
+      estimate: { inputTokens: 5100, maxOutputTokens: 42,
+        cache: { requested: '1h', prefixTokens: 5000, minimumTokens: 4096, eligible: true },
+        pricing: { cold: { totalUsd: 0.01031 }, warm: { totalUsd: 0.00081 }, uncached: { totalUsd: 0.00531 } } },
+    });
+    for (const key of ['usage', 'review', 'output_file', 'text']) expect(result.structuredContent).not.toHaveProperty(key);
+    expect(JSON.stringify(result)).not.toContain(context);
+    const counts = providerRequests.slice(before);
+    expect(counts.map(x => x.path)).toEqual(['/v1/messages/count_tokens', '/v1/messages/count_tokens']);
+    for (const req of counts) {
+      expect(req.key).toBe(connection.key);
+      expect(req.body).toMatchObject({ model: args.model, output_config: { format: { type: 'json_schema' } } });
+      for (const key of ['max_tokens', 'stream', 'cache_control']) expect(req.body).not.toHaveProperty(key);
+      for (const secret of [input.download_url, input.file_id]) expect(JSON.stringify(req.body)).not.toContain(secret);
+    }
+    const full = counts[0]!.body!;
+    const prefix = counts[1]!.body!;
+    const blocks = (full.messages as ProviderMessage[])[0]!.content as TextBlock[];
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0]!.text).toContain(context);
+    expect(blocks[1]).toMatchObject({ text: expect.stringContaining('cube(20);'), cache_control: { type: 'ephemeral', ttl: '1h' } });
+    expect(blocks[2]).not.toHaveProperty('cache_control');
+    expect(JSON.parse(blocks[2]!.text).requirements).toHaveLength(2);
+    expect(prefix).toEqual({ ...full, messages: [{ role: 'user', content: blocks.slice(0, 2) }] });
+    const answer = await ask(client, args);
+    expect(answer.structuredContent).toMatchObject({ review: { status: 'malformed' }, cache: { requested: '1h', result: 'none' } });
+    expect(messageRequests(connection.key).map(r => r.body)).toEqual([{ ...full, max_tokens: 42, stream: true }]);
+  });
+
+  it('keeps reference material in user content and never reuses it or a cache marker on later calls', async () => {
+    const [a, b] = await Promise.all([linked('cacheA'), linked('cacheB')]);
+    const [clientA, clientB] = await Promise.all([connect(a.tokens.access_token), connect(b.tokens.access_token)]);
+    const context = `nonpersistent-${randomUUID()}`;
+    canaries.add(context);
+    const history = [{ role: 'user', content: 'First' }, { role: 'assistant', content: 'Second' }];
+    const args = { context, system: 'User-selected instructions', cache: '5m' };
+    const question = (content: string) => ({ ...args, messages: [...history, { role: 'user', content }] });
+    await Promise.all([ask(clientA, question('Question A')), ask(clientB, { cache: 'off' })]);
+    await ask(clientA, question('Question B'));
+    await ask(clientA);
+    const [first, second, plain] = messageRequests(a.key).map(r => r.body!);
+    const turns = first!.messages as ProviderMessage[];
+    expect(turns.slice(0, 2)).toEqual(history);
+    expect(first!.system).toBe(args.system);
+    const content = turns[2]!.content as TextBlock[];
+    expect(content[0]).toMatchObject({ text: expect.stringContaining(context), cache_control: { type: 'ephemeral', ttl: '5m' } });
+    expect(content[1]).toEqual({ type: 'text', text: 'Question A' });
+    expect(JSON.stringify(first).replace('Question A', 'Question B')).toEqual(JSON.stringify(second));
+    for (const body of [plain, messageRequests(b.key)[0]!.body]) {
+      expect(JSON.stringify(body)).not.toContain(context);
+      expect(JSON.stringify(body)).not.toContain('cache_control');
+    }
+  });
+
+  it('estimates an image at the correct cache boundary and leaves the question out of the prefix', async () => {
+    const a = await linked('estimate-image');
+    const client = await connect(a.tokens.access_token);
+    const png = getFixture('marker.png')!.data;
+    const input = file(png, 'image.png', 'image/png');
+    const result = await client.callTool({ name: 'estimate_claude_request', arguments: {
+      model: model.id, cache: '5m', files: [input], messages: [{ role: 'user', content: 'Which colors?' }],
+    } });
+    expect(result.structuredContent).toMatchObject({ estimate: { maxOutputTokens: model.max_tokens, pricing: null, cache: { eligible: null } },
+      attachments: [receipt(input, png, 'image')] });
+    const prefix = providerRequests.filter(r => r.key === a.key).at(-1)!;
+    expect(prefix.body).toMatchObject({ messages: [{ role: 'user', content: [
+      { type: 'text' }, { type: 'image', cache_control: { ttl: '5m' }, source: { data: png.toString('base64') } },
+    ] }] });
+    expect(messageRequests(a.key)).toHaveLength(0);
+  });
+
+  it.each(['ask_claude', 'estimate_claude_request'])('rejects invalid context, cache and review input before downloads in %s', async name => {
+    const a = await linked('reject-' + name);
+    const client = await connect(a.tokens.access_token);
+    const files = [file(Buffer.from('cube(20);'), 'ignored.scad', 'text/plain')];
+    const before = [downloads.length, providerRequests.length];
+    for (const extra of [
+      { cache: 'permanent' }, { context: '  ' }, { context: { system: 'override' } },
+      { cache: '5m', messages: [{ role: 'assistant', content: 'only' }] },
+      { cache_control: { type: 'ephemeral' } }, { ...review, system: 'prior opinion' },
+      ...(name === 'estimate_claude_request' ? [{ output_file: reportFile }] : []),
+    ]) {
+      const reply = await client.callTool({ name, arguments: { model: model.id, files, messages: review.messages, ...extra } });
+      expect(reply.isError).toBe(true);
+    }
+    expect([downloads.length, providerRequests.length]).toEqual(before);
+  });
 
   it('sends the same neutral question for two isolated cube controls and returns only the respective reports', async () => {
     const [a, b] = await Promise.all([linked('cube-A'), linked('cube-B')]);
@@ -386,7 +526,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const messages = [{ role: 'user', content: 'Earlier request' }, { role: 'assistant', content: 'Earlier visible answer' }, { role: 'user', content: prompt }];
     const result = await client.callTool({ name: 'ask_claude', arguments: { model: model.id, messages, system: 'Synthetic text-only review instructions.' } });
     expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toEqual({ id: 'msg-attachments-test', model: model.id, text: connection.reply, stop_reason: 'end_turn', usage: { inputTokens: 12, outputTokens: 9, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 } });
+    expect(result.structuredContent).toEqual({
+      cache: { requested: 'off', result: 'none', totalInputTokens: 12 },
+      cost: { status: 'unavailable', reason: 'unknown_rates' },
+      id: 'msg-attachments-test', model: model.id, text: connection.reply, stop_reason: 'end_turn', usage: { inputTokens: 12, outputTokens: 9, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 } });
     expect(result.content).toHaveLength(1);
     const outbound = messageRequests(connection.key).at(-1)!.body!;
     expect(outbound).toMatchObject({ model: model.id, max_tokens: model.max_tokens, messages, system: 'Synthetic text-only review instructions.' });

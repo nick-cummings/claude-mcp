@@ -21,7 +21,7 @@ instructions.
 | M3 | [Source/image attachments, multi-file input, basic file return](M3-ATTACHMENTS.md) | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
 | M3.1 | [ChatGPT downloads](M3-ATTACHMENTS.md#chatgpt-downloads-m31) | Check the requested file against its receipt, save it in the host and link the saved copy. |
 | M4 | [Discussion and structured independent reviews](M4-REVIEWS.md) | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
-| M5 | Caller-provided context, caching, cost estimates, model capabilities | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
+| M5 | [Caller-provided context, caching, cost estimates, model capabilities](M5-CONTEXT.md) | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
 | M6 | Structured requests for missing evidence | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
 | M7 | Revision review and disagreement resolution | Track resolved, disputed and new findings against known versions and independent tests. |
 | M8 | Requested artifact generation and validation | Return editable source and validated exports without altering originals. |
@@ -65,8 +65,9 @@ not assume a ChatGPT disconnect callback exists.
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
 | `get_connection_status` | `{}` | Masked status, renewal and validation diagnostics, relay version, capabilities, and settings URL. No provider call |
-| `list_claude_models` | `{}` | Available models/limits through the connected key |
-| `ask_claude` | `model`, `messages`, optional `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, attachment receipts, an optional validated review and a requested embedded UTF-8 file |
+| `list_claude_models` | `{}` | Available models, limits and capabilities through the connected key |
+| `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
+| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review and a requested embedded UTF-8 file |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional

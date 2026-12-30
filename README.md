@@ -66,8 +66,9 @@ inference check.
 | Tool | Input | Result |
 | --- | --- | --- |
 | `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
-| `list_claude_models` | No arguments | Available model IDs and limits; no generated answer |
-| `ask_claude` | `model`, `messages`, optional `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, attachment receipts, optional review and requested UTF-8 file |
+| `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
+| `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
+| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -87,6 +88,16 @@ The output budget is the caller's choice. Without it the provider adapter uses
 the model's published maximum, or asks for a budget if none is published. It does
 not silently substitute a model or impose an additional output cap. Only visible
 answer text is returned; hidden thinking and signatures are not exposed.
+
+### Context and cost
+
+Send reference text in `context`. Use `estimate_claude_request` to count the
+prepared prompt and estimate costs before generating. Caching is off by
+default. For repeated long inputs, `cache` can request a five-minute (`5m`)
+or one-hour (`1h`) Anthropic cache. Re-send the same inputs each time.
+Check `cache.result` and `usage` for actual cache activity. The `cost` field
+estimates USD from the reported tokens at published list rates.
+See [M5 examples and limitations](docs/M5-CONTEXT.md).
 
 ### Independent review
 
@@ -223,6 +234,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M2 verification and native test steps](docs/M2-VERIFICATION.md)
 - [M3 source/image attachments and file return](docs/M3-ATTACHMENTS.md)
 - [M4 independent reviews](docs/M4-REVIEWS.md)
+- [M5 context, caching and cost estimates](docs/M5-CONTEXT.md)
 - [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

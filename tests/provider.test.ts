@@ -192,8 +192,8 @@ describe('per-connection Claude calls', () => {
       return url.searchParams.has('after_id') ? models([{ ...model, id: 'second' }]) : models([model], true);
     });
     expect(await new ClaudeProvider({ vault, fetch }).listModels('A')).toEqual([
-      { id: 'claude-test', displayName: 'Test model', maxTokens: 77777, maxInputTokens: 200000, lifecycle: 'active' },
-      { id: 'second', displayName: 'Test model', maxTokens: 77777, maxInputTokens: 200000, lifecycle: 'active' },
+      { id: 'claude-test', displayName: 'Test model', maxTokens: 77777, maxInputTokens: 200000, lifecycle: 'active', capabilities: { imageInput: null, structuredOutputs: null, minimumCacheTokens: null } },
+      { id: 'second', displayName: 'Test model', maxTokens: 77777, maxInputTokens: 200000, lifecycle: 'active', capabilities: { imageInput: null, structuredOutputs: null, minimumCacheTokens: null } },
     ]);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -482,5 +482,89 @@ describe('serialized Messages request size', () => {
     }
     expect(withCredential).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('context, counting and caching', () => {
+  const id = 'claude-haiku-5-5';
+  const prompt = { model: id, messages: [{ role: 'user' as const, content: 'Check the material' }] };
+  async function service(fetch: typeof globalThis.fetch) {
+    const { vault } = vaultFixture();
+    await vault.save('A', { apiKey: KEY_A, workspaceId: 'workspace-A' });
+    return new ClaudeProvider({ vault, fetch });
+  }
+
+  it('forwards only selected capability flags and distinguishes false from unknown', async () => {
+    const provider = await service(async () => models([{ ...model, id, capabilities: {
+      image_input: { supported: true }, structured_outputs: { supported: false }, extra: KEY_A,
+    } }]));
+    const result = await provider.listModels('A');
+    expect(result[0]?.capabilities).toEqual({ imageInput: true, structuredOutputs: false, minimumCacheTokens: 512 });
+    expect(JSON.stringify(result)).not.toContain(KEY_A);
+  });
+
+  it.each(['off', '5m', '1h'] as const)('counts a whole prompt once with cache %s and no model request for explicit zero budget', async cache => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      expect(requestUrl(url)).toBe('https://api.anthropic.com/v1/messages/count_tokens');
+      expect(new Headers(init?.headers).get('anthropic-workspace-id')).toBe('workspace-A');
+      const content = cache === 'off' ? 'Check the material' : [
+        { type: 'text', text: 'Check the material', cache_control: { type: 'ephemeral', ttl: cache } },
+      ];
+      expect(JSON.parse(String(init?.body))).toEqual({ model: id, messages: [{ role: 'user', content }], system: 'Test' });
+      return json({ input_tokens: 512 });
+    });
+    const provider = await service(fetch);
+    const plan = await provider.estimate('A', { ...prompt, cache, system: 'Test', maxTokens: 0 });
+    expect(plan.maxOutputTokens).toBe(0);
+    expect(plan.cache.prefixTokens).toBe(cache === 'off' ? 0 : 512);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('removes arbitrary block controls, does not mutate inputs, and retains the provider TTL breakdown', async () => {
+    const blocks = [
+      { type: 'text' as const, text: 'first', cache_control: { type: 'ephemeral' as const, ttl: '5m' as const } },
+      { type: 'text' as const, text: 'second' }, { type: 'text' as const, text: 'question' },
+    ];
+    const copy = structuredClone(blocks);
+    const provider = await service(async (_url, init) => {
+      expect(JSON.parse(String(init?.body)).messages[0].content).toEqual([
+        { type: 'text', text: 'first' }, { ...blocks[1], cache_control: { type: 'ephemeral', ttl: '1h' } }, blocks[2],
+      ]);
+      const stream = messageStream('OK');
+      const text = (await stream.text()).replace('"cache_creation_input_tokens":3',
+        '"cache_creation_input_tokens":3,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":3}');
+      return new Response(text, { headers: stream.headers });
+    });
+    const reply = await provider.message('A', { model: id, messages: [{ role: 'user', content: blocks }], cache: '1h', maxTokens: 100 });
+    expect(reply.usage.cacheCreation).toEqual({ fiveMinutes: 0, oneHour: 3 });
+    expect(blocks).toEqual(copy);
+  });
+
+  it.each([null, -1, 1.5, '12'])('does not turn invalid count %s into a quote or message', async value => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => json({ input_tokens: value }));
+    const provider = await service(fetch);
+    await expect(provider.estimate('A', { ...prompt, maxTokens: 200 })).rejects.toMatchObject({ code: 'CLAUDE_RESPONSE_INVALID' });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('sanitizes errors counting a prefix without falling through to a billed call', async () => {
+    const paths: string[] = [];
+    const provider = await service(async url => {
+      paths.push(new URL(requestUrl(url)).pathname);
+      return paths.length === 1 ? json({ input_tokens: 700 }) : json({ error: { message: KEY_A } }, 429);
+    });
+    const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'reference' }, { type: 'text' as const, text: 'question' }] }];
+    const error = await provider.estimate('A', { model: id, messages, cache: '5m', maxTokens: 200 }).catch(e => e);
+    expect(error).toMatchObject({ code: 'CLAUDE_RATE_LIMITED' });
+    expect(JSON.stringify(error)).not.toContain(KEY_A);
+    expect(paths).toEqual(['/v1/messages/count_tokens', '/v1/messages/count_tokens']);
+  });
+
+  it('never retries a failed cache write or falls back to a different request', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('temporary', { status: 503 }));
+    const provider = await service(fetch);
+    await expect(provider.message('A', { ...prompt, maxTokens: 500_000, cache: '5m' })).rejects.toMatchObject({ code: 'CLAUDE_UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ model: id, max_tokens: 500_000 });
   });
 });

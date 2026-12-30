@@ -4,6 +4,7 @@ import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resource
 import { normalizeCredential, type CredentialCandidate, type CredentialVault } from '../credentials/index.js';
 import { ProviderError } from './errors.js';
 import { reviewFormat, reviewSystem } from './review.js';
+import { cacheMinimum, estimateCost, type Cache as CachePolicy, type Usage } from './pricing.js';
 export { ProviderError, type ProviderErrorCode } from './errors.js';
 
 const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
@@ -93,6 +94,7 @@ export type ClaudeModel = {
   maxTokens: number | null;
   maxInputTokens: number | null;
   lifecycle: string;
+  capabilities: { imageInput: boolean | null; structuredOutputs: boolean | null; minimumCacheTokens: number | null };
 };
 
 export type ClaudeContentBlock = TextBlockParam | ImageBlockParam;
@@ -104,6 +106,7 @@ export type ClaudeMessageInput = {
   maxTokens?: number;
   system?: string;
   independentReview?: boolean;
+  cache?: CachePolicy;
 };
 
 export type ClaudeMessageResult = {
@@ -111,12 +114,7 @@ export type ClaudeMessageResult = {
   model: string;
   text: string;
   stopReason: string | null;
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-    cacheCreationInputTokens: number;
-    cacheReadInputTokens: number;
-  };
+  usage: Usage;
 };
 
 function redact(value: string, key: string): string { return value.replaceAll(key, '[REDACTED]'); }
@@ -177,7 +175,45 @@ function modelSummary(model: ModelInfo, key: string): ClaudeModel {
     id: redact(model.id, key), displayName: redact(model.display_name, key),
     maxTokens: model.max_tokens ?? null, maxInputTokens: model.max_input_tokens ?? null,
     lifecycle: model.lifecycle ?? 'active',
+    capabilities: {
+      imageInput: model.capabilities?.image_input?.supported ?? null,
+      structuredOutputs: model.capabilities?.structured_outputs?.supported ?? null,
+      minimumCacheTokens: cacheMinimum(model.id),
+    },
   };
+}
+
+// Both paths send the same normalized prompt. Add one trusted cache marker
+// after removing arbitrary block properties, including caller-injected controls.
+function prepare(input: ClaudeMessageInput) {
+  if (!input || typeof input.model !== 'string' || !input.model || !Array.isArray(input.messages) || input.messages.length === 0
+    || (input.system !== undefined && typeof input.system !== 'string')) {
+    throw new ProviderError('CLAUDE_REQUEST_INVALID');
+  }
+  if (input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 0)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+  const { model, cache = 'off' } = input;
+  const system = input.independentReview ? reviewSystem : input.system;
+  const messages = input.messages.map(message => {
+    if (!message || !['user', 'assistant'].includes(message.role)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+    return { role: message.role, content: messageContent(message.content) };
+  });
+  let prefix: typeof messages | undefined;
+  if (cache !== 'off') {
+    const last = messages.at(-1)!;
+    if (last.role !== 'user' || (cache !== '5m' && cache !== '1h')) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+    // The relay appends the changing question after the context and file blocks.
+    // With only a question, cache the entire repeated request.
+    const blocks: ClaudeContentBlock[] = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
+    const boundary = Math.max(0, blocks.length - 2);
+    blocks[boundary]!.cache_control = { type: 'ephemeral', ttl: cache };
+    last.content = blocks;
+    if (blocks.length > 1) prefix = [...messages.slice(0, -1), { role: 'user', content: blocks.slice(0, boundary + 1) }];
+  }
+  const body = {
+    model, messages, ...(system ? { system } : {}),
+    ...(input.independentReview ? { output_config: { format: reviewFormat } } : {}),
+  };
+  return { body, prefix };
 }
 
 export class ClaudeProvider {
@@ -199,22 +235,11 @@ export class ClaudeProvider {
     });
   }
 
-  async message(ownerId: string, input: ClaudeMessageInput): Promise<ClaudeMessageResult> {
-    if (!input || typeof input.model !== 'string' || !input.model || !Array.isArray(input.messages) || input.messages.length === 0
-      || (input.system !== undefined && typeof input.system !== 'string')) {
-      throw new ProviderError('CLAUDE_REQUEST_INVALID');
-    }
-    if (input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 0)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+  async #withRequest<T>(ownerId: string, input: ClaudeMessageInput,
+    send: (client: Anthropic, prompt: ReturnType<typeof prepare>, maxTokens: number, safeText: (text: string) => string) => Promise<T>): Promise<T> {
+    const prompt = prepare(input);
+    const { body } = prompt;
     const { model, maxTokens: requestedMaxTokens } = input;
-    const system = input.independentReview ? reviewSystem : input.system;
-    const messages = input.messages.map(message => {
-      if (!message || !['user', 'assistant'].includes(message.role)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
-      return { role: message.role, content: messageContent(message.content) };
-    });
-    const body = {
-      model, messages, ...(system ? { system } : {}),
-      ...(input.independentReview ? { output_config: { format: reviewFormat } } : {}),
-    };
     // Reject known oversize input before reading/decrypting a key or validating
     // it. With an omitted budget, only max_tokens remains unknown at this point.
     assertMessagesRequestSize({ ...body, ...(requestedMaxTokens === undefined ? {} : { max_tokens: requestedMaxTokens }), stream: true });
@@ -231,20 +256,46 @@ export class ClaudeProvider {
         // exact final body before inference without changing content or budget.
         assertMessagesRequestSize({ ...request, stream: true });
         phase = 'message';
-        const message = await client.messages.stream(request, input.independentReview ? { maxRetries: 0 } : {}).finalMessage();
-        const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
-        return {
-          id: redact(message.id, credential.apiKey), model: redact(message.model, credential.apiKey),
-          // Only visible text is returned. Thinking/signature blocks are neither
-          // exposed to the caller nor stored as conversation messages.
-          text: redact(text, credential.apiKey), stopReason: message.stop_reason,
-          usage: {
-            inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens,
-            cacheCreationInputTokens: message.usage.cache_creation_input_tokens ?? 0,
-            cacheReadInputTokens: message.usage.cache_read_input_tokens ?? 0,
-          },
-        };
+        return await send(client, prompt, maxTokens, value => redact(value, credential.apiKey));
       } catch (error) { throw safeError(error, phase); }
+    });
+  }
+
+  async estimate(ownerId: string, input: ClaudeMessageInput) {
+    return this.#withRequest(ownerId, input, async (client, { body, prefix }, maxTokens) => {
+      const count = async (messages: typeof body.messages) => {
+        const { input_tokens } = await client.messages.countTokens({ ...body, messages });
+        if (!Number.isSafeInteger(input_tokens) || input_tokens < 0) throw new ProviderError('CLAUDE_RESPONSE_INVALID');
+        return input_tokens;
+      };
+      const total = await count(body.messages);
+      const cache = input.cache ?? 'off';
+      const prefixTokens = prefix ? Math.min(total, await count(prefix)) : total;
+      return estimateCost(body.model, total, maxTokens, cache, cache === 'off' ? 0 : prefixTokens);
+    });
+  }
+
+  async message(ownerId: string, input: ClaudeMessageInput): Promise<ClaudeMessageResult> {
+    return this.#withRequest(ownerId, input, async (client, { body }, maxTokens, safeText) => {
+      const request = { ...body, max_tokens: maxTokens };
+      const singleAttempt = input.independentReview || (input.cache ?? 'off') !== 'off';
+      const message = await client.messages.stream(request, singleAttempt ? { maxRetries: 0 } : {}).finalMessage();
+      const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+      return {
+        id: safeText(message.id), model: safeText(message.model),
+        // Only visible text is returned. Thinking/signature blocks are neither
+        // exposed to the caller nor stored as conversation messages.
+        text: safeText(text), stopReason: message.stop_reason,
+        usage: {
+          inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens,
+          cacheCreationInputTokens: message.usage.cache_creation_input_tokens ?? 0,
+          cacheReadInputTokens: message.usage.cache_read_input_tokens ?? 0,
+          ...(message.usage.cache_creation ? { cacheCreation: {
+            fiveMinutes: message.usage.cache_creation.ephemeral_5m_input_tokens,
+            oneHour: message.usage.cache_creation.ephemeral_1h_input_tokens,
+          } } : {}),
+        },
+      };
     });
   }
 }

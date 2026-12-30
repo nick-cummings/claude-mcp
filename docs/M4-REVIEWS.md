@@ -1,7 +1,7 @@
 # M4 independent reviews
 
 Use `ask_claude` for both modes. Omitting `mode` selects `discussion` and preserves
-the previous request and response format. Use it when sharing an opinion or
+the previous request and response fields. M5 adds [cache and cost information](M5-CONTEXT.md). Use it when sharing an opinion or
 discussing earlier findings. Include only the history and files needed for
 that turn. The relay keeps no conversation or review state.
 
@@ -65,7 +65,7 @@ filenames. Every verdict and finding requires at least one evidence item.
 | `source` | Text or source receipt |
 | `visual_observation` | Image receipt |
 | `stl_summary` | Binary STL summary receipt, limited to unitless bounds and triangle count |
-| `prompt` | `null` for material in the question |
+| `prompt` | `null` for material in the question or caller context |
 | `missing` | `null` for missing material on an unverified requirement only |
 
 To download a valid JSON review, add
