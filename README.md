@@ -75,6 +75,7 @@ inference check.
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 | `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
 | `check_cad_print` | One or more STL `files`, named `parts`, `units`, printer and material `profile`, optional `wall_probes` and assembly inputs | Individual print checks and assembly gaps with tolerance allowances. No provider call |
+| `visualize_cad_assembly` | Assembly inputs plus optional `focus`, `view`, `animation`, `surface_tolerance_mm` and `output_name` | All pair results, an annotated PNG and an optional animated GIF of the selected motion. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -286,6 +287,15 @@ Check the reported measurements and unknowns before changing the design.
 A pass covers only the supplied limits and probes. The tool does not run
 a slicer, infer printer settings or predict a successful physical print.
 
+## See where parts interfere
+
+Use [`visualize_cad_assembly`](docs/M19-VISUALIZATION.md) with the same
+aligned binary STLs and poses as the assembly check. The report highlights
+a measured pair and shows its coordinates, gap and required clearance.
+Set `animation` to true for a looping GIF of a slide or hinge rotation.
+The GIF includes the measured pose even when it falls between frames.
+Use the numeric results for continuous coverage and unresolved contacts.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -399,6 +409,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M16 continuous hinge and slide checks](docs/M16-MOTION.md)
 - [M17 assembly clearance and intentional contact](docs/M17-ASSEMBLY.md)
 - [M18 print profiles and assembly tolerances](docs/M18-PRINT.md)
+- [M19 visual collision reports and animated assemblies](docs/M19-VISUALIZATION.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

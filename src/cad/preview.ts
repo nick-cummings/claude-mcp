@@ -80,7 +80,11 @@ function triangle(pixels: Uint32Array, depth: Float64Array, color: number, p: Po
 
 // Small fixed stroke alphabet. No model text, external fonts or native canvas.
 // Each pair of digits is one point on a 6 by 8 grid. Spaces lift the pen.
-const glyphs: Record<string, string> = {
+export const glyphs: Record<string, string> = {
+  B: '08005061635404 5465675808', G: '61501001071858676434', H: '0008 6068 0464',
+  J: '0060 5057481807', K: '0008 6004 1468', Q: '105061675818070110 4568', W: '0007386760',
+  '/': '0860', '%': '0860 0010120200 4656584846', ':': '3233 3637', '<': '600468',
+  '>': '006408', '|': '3038', '_': '0868',
   T: '0060 3038', O: '105061675818070110', P: '08005061635404', F: '080060 0454',
   R: '08005061635404 3468', N: '08006860', I: '0060 3038 0868', S: '615010010314546567581807',
   M: '0800356068', E: '60000868 0454', C: '6150100107185867',
@@ -217,7 +221,7 @@ export async function renderPreview(mesh: Buffer, bounds: Bounds, check: () => P
   return encode(rows, PREVIEW_WIDTH, PREVIEW_HEIGHT, check);
 }
 
-async function encode(rows: Buffer, width: number, height: number, check: () => Promise<void>) {
+export async function encode(rows: Buffer, width: number, height: number, check: () => Promise<void>) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width);
   header.writeUInt32BE(height, 4);

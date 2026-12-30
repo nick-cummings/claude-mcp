@@ -1,3 +1,4 @@
+import type { Vec } from '../cad/triangle-distance.js';
 import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { assessPair, assemblyMethod } from '../cad/assembly.js';
@@ -77,11 +78,16 @@ export function checkBudget(call: Execution) {
   };
 }
 
-type Pair = {
+type Sample = { gap_mm: number | null; witness?: { a: Vec; b: Vec } | null;
+  relation?: string; t: number; evidence?: string };
+export type Pair = {
+  parts: string[]; required_gap_mm: number; t?: number; relation?: string;
+  witness?: Sample['witness']; evidence?: string; unresolved?: Sample | null;
+  reserved_mm?: number; residual_gap_mm?: number | null;
   result: 'pass' | 'fail' | 'unverified'; rule: Rule | null; check: string;
-  endpoints?: { gap_mm: number; epsilon_mm: number }[];
+  endpoints?: (Sample & { epsilon_mm: number })[];
   gap_mm?: number | null; lower_bound_mm?: number | null; verified_until?: number | null;
-  violation?: { gap_mm: number | null } | null; epsilon_mm?: number | null;
+  violation?: Sample | null; epsilon_mm?: number | null;
 };
 
 function printPair(row: Pair, design_gap_mm: number, tolerance: number) {
@@ -107,11 +113,11 @@ function printPair(row: Pair, design_gap_mm: number, tolerance: number) {
 }
 
 export async function measurePairs(args: Input, plan: ReturnType<typeof planAssembly>, solids: Solid[],
-  budget: ReturnType<typeof checkBudget>, profile?: PrintProfile) {
+  budget: ReturnType<typeof checkBudget>, profile?: Pick<PrintProfile, 'min_gap_mm' | 'surface_tolerance_mm'>) {
   const { rules, transforms } = plan;
   const n = args.parts.length;
   const summary = { pass: 0, fail: 0, unverified: 0 };
-  const pairs = [];
+  const pairs: Pair[] = [];
   const unknown = (reason: string) => ({ result: 'unverified', reason } as const);
   const timeout = unknown('The assembly computation budget expired before this pair could be verified.');
   const required_gap_mm = args.required_gap_mm ?? 0;
