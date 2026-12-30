@@ -278,6 +278,89 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     expect(provider.requests.find(request => request.key === connection.key && request.path === '/v1/messages')?.body?.max_tokens).toBe(77777);
   });
 
+  const readStatus = async (client: Client) => {
+    const result = await client.callTool({ name: 'get_connection_status', arguments: {} });
+    expect(result.isError).not.toBe(true);
+    return result.structuredContent as {
+      oauth: { grantCreatedAt: string; accessExpiresAt: string; lastRefreshedAt: string | null; managementExpiresAt: string };
+      credential: { lastRevalidatedAt?: string; lastUsedAt?: string; revalidationDue: boolean; lastProviderError?: { code: string } };
+    };
+  };
+
+  it('reports a passive, masked snapshot with separate browser and access lifetimes', async () => {
+    const connection = await linked('passive');
+    const client = await connectMcp(connection.tokens.access_token);
+    const before = provider.requests.length;
+    const status = await readStatus(client);
+    expect(await readStatus(client)).toEqual(status);
+    expect(status).toMatchObject({
+      connected: true, relay: { version: '0.2.1', capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens'] },
+      management: { windowOpen: true, actions: ['replace_key', 'delete_connection'], requiresSetupBrowser: true, needsAttention: false },
+      oauth: { lastRefreshedAt: null }, credential: { validationIntervalMs: 86400000, revalidationDue: false },
+    });
+    const auth = status.oauth;
+    expect(Date.parse(auth.accessExpiresAt) - Date.parse(auth.grantCreatedAt)).toBe(3600000);
+    expect(Date.parse(auth.managementExpiresAt) - Date.parse(auth.grantCreatedAt)).toBeGreaterThan(23 * 3600000);
+    expect(status.credential.lastUsedAt).toBeUndefined();
+    expect(status.credential.lastRevalidatedAt).toBeUndefined();
+    const identity = await runtime.auth.store.verifyAccessToken(connection.tokens.access_token);
+    for (const secret of [connection.key, connection.tokens.access_token, connection.tokens.refresh_token,
+      connection.csrfToken, connection.client.client_id, identity.extra?.connectionId, identity.extra?.grantId]) {
+      expect(JSON.stringify(status)).not.toContain(String(secret));
+    }
+    expect(provider.requests).toHaveLength(before);
+  });
+
+  it('distinguishes expired browser management, expired access, rotated refresh and a stale provider key', async () => {
+    const connection = await linked('lifetimes');
+    const before = provider.requests.length;
+    const id = (await runtime.auth.store.verifyAccessToken(connection.tokens.access_token)).extra!.connectionId;
+    const initial = await readStatus(await connectMcp(connection.tokens.access_token));
+    await database.query("UPDATE relay_management_sessions SET expires_at=now()-interval '1 hour' WHERE connection_id=$1", [id]);
+    await database.query("UPDATE relay_oauth_tokens SET expires_at=now()-interval '1 hour' WHERE kind='access' AND grant_id IN (SELECT id FROM relay_oauth_grants WHERE connection_id=$1)", [id]);
+    await database.query("UPDATE relay_credentials SET validated_at=now()-interval '25 hours' WHERE owner_id=$1", [id]);
+    expect((await connection.browser.send('/api/connection')).status).toBe(401);
+    const old = await auditedFetch(origin + '/claude/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + connection.tokens.access_token } });
+    expect(old.status).toBe(401);
+    const exchange = await tokenRequest(connection.client.client_id, { grant_type: 'refresh_token', refresh_token: connection.tokens.refresh_token });
+    expect(exchange.status).toBe(200);
+    const rotated = await exchange.json() as Tokens;
+    const client = await connectMcp(rotated.access_token);
+    const active = await readStatus(client);
+    expect(active.oauth.grantCreatedAt).toBe(initial.oauth.grantCreatedAt);
+    expect(active.oauth.lastRefreshedAt).toBeTruthy();
+    expect(Date.parse(active.oauth.accessExpiresAt) - Date.parse(active.oauth.lastRefreshedAt!)).toBe(3600000);
+    expect(Date.parse(active.oauth.managementExpiresAt)).toBeLessThan(Date.now());
+    expect(active).toMatchObject({ management: { windowOpen: false, actions: [] } });
+    expect(active.credential.revalidationDue).toBe(true);
+    expect(active.credential.lastRevalidatedAt).toBeUndefined();
+    expect(provider.requests).toHaveLength(before);
+    expect((await client.callTool({ name: 'list_claude_models', arguments: {} })).isError).not.toBe(true);
+    expect(provider.requests.slice(before).map(item => item.path)).toEqual(['/v1/models', '/v1/models']);
+    const fresh = await readStatus(client);
+    expect(fresh.credential.revalidationDue).toBe(false);
+    expect(fresh.credential.lastRevalidatedAt).toBeTruthy();
+    expect(fresh.credential.lastUsedAt).toBeTruthy();
+    await client.callTool({ name: 'list_claude_models', arguments: {} });
+    expect((await readStatus(client)).credential.lastRevalidatedAt).toBe(fresh.credential.lastRevalidatedAt);
+    expect(provider.requests.length).toBe(before + 3);
+  });
+
+  it('keeps only a safe failure category and clears diagnostic fields on explicit deletion', async () => {
+    const connection = await linked('diagnostic-delete');
+    const client = await connectMcp(connection.tokens.access_token);
+    const id = (await runtime.auth.store.verifyAccessToken(connection.tokens.access_token)).extra!.connectionId;
+    provider.credentials.get(connection.key)!.rejected = true;
+    expect((await ask(client)).isError).toBe(true);
+    const blocked = await readStatus(client);
+    expect(blocked).toMatchObject({ credential: { lastProviderError: { code: 'CLAUDE_KEY_INVALID' } }, management: { needsAttention: true } });
+    expect(JSON.stringify(blocked)).not.toContain(connection.key);
+    const { csrfToken } = await management(connection.browser);
+    expect((await connection.browser.send('/api/connection', { method: 'DELETE', body: { csrfToken } })).status).toBe(200);
+    const deleted = (await database.query('SELECT * FROM relay_credentials WHERE owner_id=$1', [id])).rows[0];
+    expect(deleted).toMatchObject({ status: 'missing', last_provider_error: null, last_provider_error_at: null, last_revalidated_at: null });
+  });
+
   it('rejects reused enrollment requests without revalidating or creating another connection', async () => {
     const flow = await codeFlow('enrollment-replay');
     const before = provider.requests.length;
@@ -424,6 +507,25 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     expect(await page.text()).not.toContain(connection.key);
     const stored = JSON.stringify((await database.query('SELECT row_to_json(c) FROM relay_credentials c')).rows);
     for (const key of provider.credentials.keys()) { expect(stored).not.toContain(key); expect(responses.join('\n')).not.toContain(key); }
+  });
+
+  it('keeps prompt and reply canaries out of every relay table after a request and passive reads', async () => {
+    const prompt = 'prompt-' + randomUUID(), label = 'response-' + randomUUID() + '-TEST';
+    const connection = await linked(label);
+    const client = await connectMcp(connection.tokens.access_token);
+    const reply = await ask(client, prompt);
+    expect(reply.structuredContent).toMatchObject({ text: 'Response for ' + label });
+    const snapshot = JSON.stringify(await readStatus(client));
+    expect(snapshot).not.toContain(prompt);
+    expect(snapshot).not.toContain(label);
+    const tables = (await database.query("SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename")).rows;
+    expect(tables.length).toBeGreaterThanOrEqual(8);
+    for (const { tablename } of tables) {
+      expect(tablename).toMatch(/^relay_[a-z_]+$/);
+      const hits = await database.query(`SELECT count(*) FROM "${tablename}" r
+        WHERE strpos(row_to_json(r)::text, $1) > 0 OR strpos(row_to_json(r)::text, $2) > 0`, [prompt, label]);
+      expect(Number(hits.rows[0].count)).toBe(0);
+    }
   });
 
   it('reports database outage as 503 rather than an OAuth reconnect challenge', async () => {

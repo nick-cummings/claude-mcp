@@ -46,7 +46,15 @@ CREATE TABLE IF NOT EXISTS relay_management_sessions (
   token_hash TEXT PRIMARY KEY, connection_id TEXT NOT NULL REFERENCES relay_connections(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL
 );
+CREATE INDEX IF NOT EXISTS relay_management_connection_idx ON relay_management_sessions(connection_id);
 `;
+
+export type GrantStatus = {
+  grantCreatedAt: string;
+  lastRefreshedAt: string | null;
+  accessExpiresAt: string;
+  managementExpiresAt: string | null;
+};
 
 export type Enrollment = {
   requestId: string; clientId: string; clientName: string; redirectUri: string;
@@ -257,14 +265,36 @@ export class RelayAuthStore {
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     if (!isOpaque(token)) throw new InvalidTokenError('The connection token is invalid.');
-    const found = await this.database.query<GrantRow>(`SELECT t.expires_at,g.connection_id,g.client_id,g.resource,t.scopes
+    const found = await this.database.query<GrantRow>(`SELECT t.grant_id,t.expires_at,g.connection_id,g.client_id,g.resource,t.scopes
       FROM relay_oauth_tokens t JOIN relay_oauth_grants g ON g.id=t.grant_id JOIN relay_connections c ON c.id=g.connection_id
       WHERE t.token_hash=$1 AND t.kind='access' AND t.expires_at>now() AND t.consumed_at IS NULL
       AND g.revoked_at IS NULL AND c.revoked_at IS NULL`, [digest(token)]);
     const row = found.rows[0];
     if (!row?.expires_at || row.resource !== this.resource) throw new InvalidTokenError('The connection token is invalid or expired.');
     return { token, clientId: row.client_id, scopes: row.scopes, expiresAt: row.expires_at.getTime() / 1000,
-      resource: new URL(row.resource), extra: { connectionId: row.connection_id } };
+      resource: new URL(row.resource), extra: { connectionId: row.connection_id, grantId: row.grant_id } };
+  }
+
+  // Read only on a status call, scoped to the grant verified on this request.
+  // A refresh is counted only after the rotation transaction has committed.
+  async grantStatus(connectionId: string, grantId: string, expiresAt: number): Promise<GrantStatus> {
+    const { rows: [row] } = await this.database.query<{
+      created_at: Date; refreshed_at: Date | null; management_expires_at: Date | null;
+    }>(`SELECT g.created_at,
+        (SELECT max(t.consumed_at) FROM relay_oauth_tokens t
+          WHERE t.grant_id = g.id AND t.kind = 'refresh') AS refreshed_at,
+        (SELECT max(m.expires_at) FROM relay_management_sessions m
+          WHERE m.connection_id = g.connection_id) AS management_expires_at
+      FROM relay_oauth_grants g JOIN relay_connections c ON c.id = g.connection_id
+      WHERE g.id = $1 AND g.connection_id = $2 AND g.revoked_at IS NULL AND c.revoked_at IS NULL`,
+    [grantId, connectionId]);
+    if (!row) throw invalidGrant();
+    return {
+      grantCreatedAt: row.created_at.toISOString(),
+      lastRefreshedAt: row.refreshed_at?.toISOString() ?? null,
+      accessExpiresAt: new Date(expiresAt * 1000).toISOString(),
+      managementExpiresAt: row.management_expires_at?.toISOString() ?? null,
+    };
   }
 
   async revokeToken(clientId: string, request: OAuthTokenRevocationRequest): Promise<void> {
@@ -281,7 +311,8 @@ export class RelayAuthStore {
       if (!existing.rowCount) return;
       await tx.query('UPDATE relay_connections SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1', [connectionId]);
       await tx.query(`UPDATE relay_credentials SET credential_version=$2,status='missing',encryption_key_id=NULL,ciphertext=NULL,
-        iv=NULL,auth_tag=NULL,display_suffix=NULL,workspace_id=NULL,validated_at=NULL,last_used_at=NULL,updated_at=now() WHERE owner_id=$1`, [connectionId, randomUUID()]);
+        iv=NULL,auth_tag=NULL,display_suffix=NULL,workspace_id=NULL,validated_at=NULL,last_used_at=NULL,
+        last_revalidated_at=NULL,last_provider_error=NULL,last_provider_error_at=NULL,updated_at=now() WHERE owner_id=$1`, [connectionId, randomUUID()]);
       await tx.query('UPDATE relay_oauth_grants SET revoked_at=COALESCE(revoked_at,now()) WHERE connection_id=$1', [connectionId]);
       await tx.query('DELETE FROM relay_oauth_codes WHERE connection_id=$1', [connectionId]);
       await tx.query('DELETE FROM relay_management_sessions WHERE connection_id=$1', [connectionId]);

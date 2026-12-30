@@ -271,7 +271,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('durable accountless OAut
   it('resolves a token to exactly one connection and stores only its hash', async () => {
     const e = await tokens();
     const identity = await createMcpAccessVerifier(auth)(new Request(auth.urls.resource, { headers: { Authorization: `Bearer ${e.tokens.access_token}` } }));
-    expect(identity).toEqual({ connectionId: e.connectionId, clientId: e.client.client_id, scopes: [...AUTH_SCOPES] });
+    expect(identity).toEqual({ connectionId: e.connectionId, clientId: e.client.client_id, scopes: [...AUTH_SCOPES], grantStatus: expect.any(Function) });
     const stored = await database.query('SELECT token_hash,expires_at FROM relay_oauth_tokens WHERE token_hash=$1', [digest(e.tokens.access_token)]);
     expect(stored.rowCount).toBe(1);
     expect(stored.rows[0]?.token_hash).not.toBe(e.tokens.access_token);
@@ -291,6 +291,17 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('durable accountless OAut
   it('returns 403 when the token lacks the Claude interaction scope', async () => {
     const e = await tokens(undefined, ['offline_access']);
     await expect(createMcpAccessVerifier(auth)(new Request(auth.urls.resource, { headers: { Authorization: `Bearer ${e.tokens.access_token}` } }))).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it('binds the diagnostic query to a single verified grant and rejects revoked sessions', async () => {
+    const first = await tokens(), other = await tokens(first.client);
+    const verify = createMcpAccessVerifier(auth);
+    const identity = await verify(new Request(auth.urls.resource, { headers: { Authorization: 'Bearer ' + first.tokens.access_token } }));
+    const info = await auth.store.verifyAccessToken(first.tokens.access_token);
+    await expect(auth.store.grantStatus(other.connectionId, String(info.extra?.grantId), info.expiresAt!)).rejects.toMatchObject({ errorCode: 'invalid_grant' });
+    expect((await identity.grantStatus()).lastRefreshedAt).toBeNull();
+    await auth.store.revokeConnection(first.connectionId);
+    await expect(identity.grantStatus()).rejects.toMatchObject({ errorCode: 'invalid_grant' });
   });
 
   it('rotates refresh credentials and invalidates their grant on replay', async () => {

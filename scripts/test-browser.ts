@@ -155,6 +155,14 @@ try {
   await page.screenshot({ path: '.test-artifacts/connection-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const beforeActivity = providerCalls.length;
+  await page.getByText('Connection activity', { exact: true }).click();
+  assert((await page.locator('#activity').textContent())?.includes('Last successful provider request'));
+  assert.equal(await page.locator('#management-expiry').getAttribute('datetime'),
+    (structured(statusA).oauth as { managementExpiresAt: string }).managementExpiresAt);
+  assert.equal(providerCalls.length, beforeActivity);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  checks.push('Activity and browser expiry match the passive MCP diagnostics on a narrow viewport');
   await page.screenshot({ path: '.test-artifacts/connection-mobile.png', fullPage: true });
   checks.push('Connection settings show only masked key status and fit a mobile viewport');
 
@@ -169,6 +177,7 @@ try {
   await page.getByLabel('Anthropic workspace ID', { exact: false }).fill('workspace-browser-B');
   await page.getByRole('button', { name: 'Validate and replace key', exact: true }).click();
   await page.locator('#key-status').filter({ hasText: 'BBBB' }).waitFor();
+  assert((await page.locator('#activity').textContent())?.includes('No successful requests since this key was saved.'));
   await page.reload();
   await page.locator('#key-status').filter({ hasText: 'BBBB' }).waitFor();
   checks.push('Successful key replacement persists across browser reload');

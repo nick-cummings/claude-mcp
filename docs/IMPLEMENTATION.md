@@ -1,10 +1,27 @@
 # Implementation and roadmap
 
-The current modification is [M2: accountless connection relay](M2-CONNECTION-RELAY.md).
-It supersedes the original account-oriented and durable-session roadmap. Claude
-MCP should stay a small communication pipeline rather than become a project or
-file-storage application. See the [verification report](M2-VERIFICATION.md) for
-what has actually been tested.
+The accountless [M2 relay](M2-CONNECTION-RELAY.md) replaced password-based accounts.
+[M2.1](M2.1-DIAGNOSTICS.md) makes connection lifetimes and validation observable.
+Keep conversations and project state with the caller.
+
+## Release sequence
+
+Ship each phase separately. Run the full automated gate and build, verify the
+configured preview, record any required manual results, and check production
+after merge before implementing the next phase. Keep the unconfigured file
+probe working throughout. Historical M0 and M1 reports are evidence, not setup
+instructions.
+
+| Phase | Scope | Acceptance example |
+| --- | --- | --- |
+| M2.1 | Connection diagnostics and live longevity and lifecycle checks | Observe refresh on the same grant and a separate stale-key check. Use disposable connections for mutation tests. |
+| M3 | Source and image attachments, multi-file input, basic file return | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
+| M4 | Collaboration modes and structured results | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
+| M5 | Caller-provided context, caching, cost estimates, model capabilities | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
+| M6 | Structured requests for missing evidence | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
+| M7 | Revision review and disagreement resolution | Track resolved, disputed and new findings against known versions and independent tests. |
+| M8 | Requested artifact generation and validation | Return editable source and validated exports without altering originals. |
+| M9 | Reliability for long jobs and operational hardening | Measure real timeouts, cancellation and retry behavior before deciding on job infrastructure. |
 
 ## Current architecture
 
@@ -43,7 +60,7 @@ not assume a ChatGPT disconnect callback exists.
 
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
-| `get_connection_status` | `{}` | Safe credential status and connection settings URL; no provider call |
+| `get_connection_status` | `{}` | Masked status, renewal and validation diagnostics, relay version, capabilities, and settings URL. No provider call |
 | `list_claude_models` | `{}` | Available models/limits through the connected key |
 | `ask_claude` | `model`, `messages`, optional `system`, `max_output_tokens` | One requested reply with visible text and usage |
 

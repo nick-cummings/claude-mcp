@@ -1,9 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import pkg from '../../package.json' with { type: 'json' };
+import type { GrantStatus } from '../auth/store.js';
 import { CLAUDE_SCOPE } from '../auth/index.js';
 import { CredentialError, type CredentialVault } from '../credentials/index.js';
 import { ClaudeProvider, ProviderError } from './provider.js';
+
+export const RELAY_VERSION = pkg.version;
 
 function result(data: Record<string, unknown>): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
@@ -21,22 +25,42 @@ function failure(error: unknown, connectionUrl: string): CallToolResult {
   };
 }
 
-export function createClaudeServer(options: { ownerId: string; origin: string; vault: CredentialVault; provider: ClaudeProvider }): McpServer {
+export function createClaudeServer(options: {
+  ownerId: string;
+  origin: string;
+  grantStatus: () => Promise<GrantStatus>;
+  vault: CredentialVault;
+  provider: ClaudeProvider;
+}): McpServer {
   const connectionUrl = `${options.origin}/connection`;
-  const server = new McpServer({ name: 'claude-mcp', version: '0.1.0' }, {
+  const server = new McpServer({ name: 'claude-mcp', version: RELAY_VERSION }, {
     instructions: 'Use Claude for user-requested independent reviews and discussions. Each request uses the connection’s encrypted Anthropic key. Never ask for or pass an API key in this chat or in a tool. Manage keys only through the connection settings page. List available models before choosing an unfamiliar model ID. ask_claude supports text and explicit conversation history; CAD execution and file review are separate future capabilities. Tell users about truncation when stop_reason is max_tokens. Return only visible answers, never hidden model reasoning.',
   });
   const security = [{ type: 'oauth2', scopes: [CLAUDE_SCOPE] }];
   const readonly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   server.registerTool('get_connection_status', {
     title: 'Check Claude connection',
-    description: 'Read the connection’s masked key status and settings link. Does not call Claude or expose its API key.',
+    description: 'Read masked connection status, OAuth refresh, key revalidation and relay capabilities. No provider call or validation timestamp change.',
     inputSchema: z.object({}).strict(),
     annotations: readonly,
     _meta: { securitySchemes: security },
   }, async () => {
-    try { return result({ connected: true, credential: await options.vault.status(options.ownerId), connection_url: connectionUrl }); }
-    catch (error) { return failure(error, connectionUrl); }
+    try {
+      const [credential, oauth] = await Promise.all([options.vault.status(options.ownerId), options.grantStatus()]);
+      const windowOpen = Boolean(oauth.managementExpiresAt && Date.parse(oauth.managementExpiresAt) > Date.now());
+      return result({
+        connected: true, credential, connection_url: connectionUrl, oauth,
+        relay: {
+          version: RELAY_VERSION,
+          capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens'],
+        },
+        management: {
+          actions: windowOpen ? ['replace_key', 'delete_connection'] : [],
+          windowOpen, requiresSetupBrowser: true,
+          needsAttention: credential.status !== 'ready',
+        },
+      });
+    } catch (error) { return failure(error, connectionUrl); }
   });
   server.registerTool('list_claude_models', {
     title: 'List available Claude models',
