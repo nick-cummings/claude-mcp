@@ -69,7 +69,7 @@ inference check.
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review with JSON handoff and requested UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `correction`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison or measured correction and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
@@ -296,6 +296,21 @@ Set `animation` to true for a looping GIF of a slide or hinge rotation.
 The GIF includes the measured pose even when it falls between frames.
 Use the numeric results for continuous coverage and unresolved contacts.
 
+## Correct a measured defect
+
+With permission to render the original and request one billed revision,
+use [`generate_cad` with `correction`](docs/M20-CORRECTION.md). Pin one
+editable SCAD source and any read-only companion STLs by SHA-256. Choose
+the failed checks to fix. For example, thicken a wall while keeping enough
+clearance for a slide over its full travel.
+
+The relay remeasures the original before calling Claude. It stops without
+inference if the selected failures do not match, any other check fails or
+evidence is missing. It then tests the candidate against the same bounds,
+bore, print limits and assembly checks you supplied. Only a passing candidate
+can return files. Review the before and after measurements and keep the
+original until you decide whether to adopt the change.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -410,6 +425,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M17 assembly clearance and intentional contact](docs/M17-ASSEMBLY.md)
 - [M18 print profiles and assembly tolerances](docs/M18-PRINT.md)
 - [M19 visual collision reports and animated assemblies](docs/M19-VISUALIZATION.md)
+- [M20 measured corrections and regression checks](docs/M20-CORRECTION.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

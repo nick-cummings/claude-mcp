@@ -1,6 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
 import { camera, type ScenePart } from './scene.js';
+import { measurements, baselineEligible, compareCorrection, type Target } from './correction.js';
 import { Gif } from './gif.js';
 import { assessPrint, withTolerance } from './print.js';
 import { assessPair } from './assembly.js';
@@ -202,12 +203,36 @@ export function readyVisualization() {
   });
 }
 
+async function probeCorrection() {
+  const mesh = getFixture('cube.stl')!.data;
+  const bounds = { min: [0,0,0], max: [20,20,20], tolerance_mm: 0 };
+  const target: Target[] = [{ kind: 'dimension', dimension: 'bounds' }];
+  const dimensions = (data: Buffer, source: string) => measurements('sample', {
+    source_sha256: sha256(Buffer.from(source)), mesh_sha256: sha256(data), bounds_mm: validateMesh(data).bounds_mm,
+  }, bounds, undefined, []);
+  const before = dimensions(boreFixture(), 'synthetic bore fixture');
+  const after = dimensions(mesh, 'synthetic cube fixture');
+  if (!baselineEligible(before, target) || baselineEligible(after, target) ||
+      compareCorrection(before, after, target).result !== 'pass' ||
+      compareCorrection(before, before, target).result !== 'fail') throw new Error('Unexpected correction result');
+  return { repaired_bounds: true, unchanged_defect_rejected: true };
+}
+
+let correctionProbe: Promise<Awaited<ReturnType<typeof probeCorrection>> | null> | undefined;
+export function readyCorrection() {
+  return correctionProbe ??= probeCorrection().catch(() => {
+    correctionProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore, clearance, motion, assembly, print, visualization] = await Promise.all([
-    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(), readyPrint(), readyVisualization(),
+  const [check, sample, slice, bore, clearance, motion, assembly, print, visualization, correction] = await Promise.all([
+    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(), readyPrint(), readyVisualization(), readyCorrection(),
   ]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    correction: { ready: Boolean(check && correction), sample: correction, provider_calls: 0 },
     visualization: { ready: Boolean(visualization), sample: visualization, timeout_ms: RENDER_MS, provider_calls: 0 },
     print: { ready: Boolean(print), sample: print, timeout_ms: RENDER_MS, provider_calls: 0 },
     assembly: { ready: Boolean(assembly), sample: assembly, timeout_ms: RENDER_MS, provider_calls: 0 },

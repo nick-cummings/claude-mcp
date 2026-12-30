@@ -235,12 +235,24 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
         ]) } },
       },
     });
+    expect(generation.inputSchema.required).not.toContain('correction');
+    const correction = generation.inputSchema.properties?.correction as { properties: Record<string, unknown> };
+    expect(correction).toMatchObject({
+      type: 'object', additionalProperties: false,
+      required: expect.arrayContaining(['authorized', 'units', 'part', 'targets']),
+      properties: {
+        part: { type: 'string' }, targets: { type: 'array', minItems: 1 },
+        companions: { type: 'array', items: { required: expect.arrayContaining(['name', 'attachment', 'sha256']) } },
+        wall_probes: { type: 'array', items: { required: expect.arrayContaining(['axis', 'at_mm']) } },
+      },
+    });
     const status = await client.callTool({ name: 'get_connection_status', arguments: {} });
     expect(status.structuredContent).toMatchObject({ relay: {
       capabilities: expect.arrayContaining(['cad_preview', 'review_handoff']),
       cad: { preview: { ready: true, cube_check: { mesh_sha256: hash(getFixture('cube.stl')!.data), bytes: expect.any(Number) } } },
       tool_requirements: {
         cad_preview: { tool: generation.name, fields: { preview: ['required', 'best_effort'] } },
+        cad_correction: { tool: generation.name, argument: 'correction', fields: Object.keys(correction.properties) },
         review_handoff: { tools: [tool.name, estimate.name], schema_version: 1, revision_fields: ['handoff_json', 'declined_request_ids'] },
       },
     } });
@@ -1602,6 +1614,156 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const ordinary = await cad(client, legacy);
     expect(ordinary.structuredContent).toMatchObject({ status: 'validated' });
     expect(ordinary.structuredContent).not.toHaveProperty('comparison');
+    expect(ordinary.structuredContent).not.toHaveProperty('correction');
+    expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  function correctionSource(original: string) {
+    const bytes = Buffer.from(original);
+    return { mode: 'revise', description: 'Correct the measured failures and preserve passing checks.',
+      files: [file(bytes, 'part-v1.scad', 'text/plain')], source: { attachment: 1, sha256: hash(bytes) } };
+  }
+
+  const correctionBase = { authorized: true, units: 'mm', part: 'body' };
+  const boreCorrection = { ...correctionBase, targets: [{ kind: 'dimension', dimension: 'center_x' }] };
+
+  function pairCorrection() {
+    const { files: refs, parts, transforms, frame } = motionFixture();
+    const base = correctionSource('cube([21,20,20]);');
+    // The lid starts at X=22. Shortening the body by 1 mm restores both
+    // the requested bounds and the clearance. The editable file is second.
+    const correction = { ...correctionBase, frame, transforms, required_gap_mm: 1.5,
+      targets: [{ kind: 'dimension', dimension: 'bounds' }, { kind: 'pair', other: 'lid' }],
+      companions: [{ ...parts[1]!, attachment: 1 }] };
+    return { ...base, files: [refs[1]!, base.files[0]!], source: { ...base.source, attachment: 2 }, correction };
+  }
+
+  it('corrects bounds and clearance from pinned SCAD and STL, measuring both versions around one request', async () => {
+    const a = await linked('correction');
+    const client = await connect(a.tokens.access_token);
+    const args = pairCorrection();
+    const original = files.get(args.files[1]!.download_url) as Buffer;
+    const lid = files.get(args.files[0]!.download_url) as Buffer;
+    const candidate = 'cube(20);';
+    const start = downloads.length;
+    await readiness.readyWorker();
+    const render = vi.spyOn(renderer, 'render');
+    intercept.set(a.key, () => {
+      expect(render.mock.calls.map(([source]) => source)).toEqual([original.toString()]);
+      return messageStream(candidate);
+    });
+    try {
+      const reply = await cad(client, args);
+      expect(reply.isError).not.toBe(true);
+      expect(render.mock.calls.map(([source]) => source)).toEqual([original.toString(), candidate]);
+      const baseline = await render.mock.results[0]!.value;
+      const { content } = reply as { content: Array<{ resource?: { text?: string; blob?: string } }> };
+      expect(content).toHaveLength(3);
+      expect(content[1]!.resource!.text).toBe(candidate);
+      const stl = Buffer.from(content[2]!.resource!.blob!, 'base64');
+      const sourceHash = hash(Buffer.from(candidate));
+      expect(reply.structuredContent).toMatchObject({
+        status: 'validated', source: args.source, execution: { inference_attempts: 1 },
+        attachments: [receipt(args.files[0]!, lid, 'binary_stl_summary'), receipt(args.files[1]!, original, 'text')],
+        artifacts: [{ file_name: 'part-v2.scad', sha256: sourceHash }, { file_name: 'part-v2.stl', sha256: hash(stl) }],
+        correction: {
+          result: 'pass', approval: 'not_granted', finding_review: 'not_performed',
+          base: { source_sha256: hash(original), mesh_sha256: hash(baseline) },
+          candidate: { source_sha256: sourceHash, mesh_sha256: hash(stl) },
+          checks: expect.arrayContaining([
+            expect.objectContaining({ target: args.correction.targets[0], change: 'improved',
+              before: expect.objectContaining({ result: 'fail', measured: { min: [0, 0, 0], max: [21, 20, 20] } }),
+              after: expect.objectContaining({ result: 'pass', measured: { min: [0, 0, 0], max: [20, 20, 20] } }) }),
+            expect.objectContaining({ target: args.correction.targets[1], change: 'improved',
+              before: expect.objectContaining({ result: 'fail', gap_mm: 1 }),
+              after: expect.objectContaining({ result: 'pass', gap_mm: 2 }) }),
+          ]),
+        },
+      });
+      expect(downloads.slice(start).map(d => d.url).sort()).toEqual(args.files.map(f => f.download_url).sort());
+      const requests = messageRequests(a.key);
+      expect(requests).toHaveLength(1);
+      const sent = (requests[0]!.body!.messages as ProviderMessage[])[0]!.content as TextBlock[];
+      expect(sent[1]!.text).toContain(original.toString());
+      const design = sent.at(-1)!.text;
+      const task = JSON.parse(design.slice(design.indexOf('\n') + 1));
+      expect(task.correction).toMatchObject({
+        base: { source_sha256: hash(original), mesh_sha256: hash(baseline) },
+        targets: args.correction.targets, companions: args.correction.companions, transforms: args.correction.transforms,
+        measurements: expect.arrayContaining([expect.objectContaining({
+          target: { kind: 'pair', other: 'lid' },
+          evidence: expect.objectContaining({ result: 'fail', gap_mm: 1, required_gap_mm: 1.5 }),
+        })]),
+      });
+      expect(task.correction).not.toHaveProperty('authorized');
+      const text = JSON.stringify(requests[0]!.body);
+      expect(text).not.toContain(lid.toString('base64'));
+      for (const ref of args.files) {
+        expect(text).not.toContain(ref.download_url);
+        expect(text).not.toContain(ref.file_id);
+      }
+    } finally { render.mockRestore(); intercept.delete(a.key); }
+  });
+
+  it('blocks unapproved, ambiguous, stale or unverifiable corrections before any provider work', async () => {
+    const a = await linked('correction-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = pairCorrection();
+    const { correction } = args;
+    const start = providerRequests.length;
+    for (const invalid of [
+      { mode: 'create', source: undefined }, { source: { attachment: 2 } },
+      { targeted_revision: targetFixture().args.targeted_revision },
+      { correction: { ...correction, authorized: false } },
+      { correction: { ...correction, result: 'pass' } },
+      { correction: { ...correction, targets: [] } },
+      { correction: { ...correction, companions: [{ name: 'lid', attachment: 1 }] } },
+      { correction: { ...correction, targets: [correction.targets[0], { ...correction.targets[1], result: 'fail' }] } },
+      { files: [...args.files, file(getFixture('marker.png')!.data, 'extra.png', 'image/png')] },
+    ]) expect((await cad(client, { ...args, ...invalid })).isError).toBe(true);
+    const blocked = async (input: Record<string, unknown>, error: string) => {
+      const reply = await cad(client, input);
+      expect(reply).toMatchObject({ isError: true, structuredContent: { error, execution: { inference_attempts: 0 } } });
+      expect(reply.content).toHaveLength(1);
+      expect(reply.structuredContent).not.toHaveProperty('artifacts');
+    };
+    const sha256 = '0'.repeat(64);
+    await blocked({ ...args, source: { ...args.source, sha256 } }, 'CAD_HASH_MISMATCH');
+    await blocked({ ...args, correction: { ...correction, companions: [{ ...correction.companions[0], sha256 }] } }, 'CAD_HASH_MISMATCH');
+    const text = Buffer.from('cube(20);');
+    await blocked({ ...args, files: [file(text, 'lid.scad', 'text/plain'), args.files[1]],
+      correction: { ...correction, companions: [{ ...correction.companions[0], sha256: hash(text) }] } }, 'CAD_INPUT_INVALID');
+    const probe = vi.spyOn(readiness, 'readyCorrection').mockResolvedValue(null);
+    try { await blocked(args, 'CAD_CORRECTION_UNAVAILABLE'); }
+    finally { probe.mockRestore(); }
+    // Both the pair and the bounds fail. Targeting only one must not silently waive the other.
+    await blocked({ ...args, correction: { ...correction, targets: correction.targets.slice(0, 1) } }, 'CAD_CORRECTION_BASELINE');
+    for (const original of [drilled(10), 'cube(20);']) {
+      await blocked({ ...correctionSource(original), bore, correction: boreCorrection }, 'CAD_CORRECTION_BASELINE');
+    }
+    expect(providerRequests).toHaveLength(start);
+  });
+
+  it.each([
+    { candidate: drilled(10, 5), result: 'fail', dimension: 'diameter', change: 'regressed' },
+    { candidate: drilled(11), result: 'fail', dimension: 'center_x', change: 'still_failing' },
+    { candidate: 'cube(20);', result: 'unverified', dimension: 'center_x', change: 'unverified' },
+    { candidate: 'cube(19);', result: 'fail', dimension: 'bounds', change: 'regressed' },
+  ])('withholds all files after one billed correction when $dimension is $change', async ({ candidate, result, dimension, change }) => {
+    const a = await linked('correction-rejected');
+    const client = await connect(a.tokens.access_token);
+    const args = correctionSource(drilled(12));
+    credentials.get(a.key)!.reply = candidate;
+    const reply = await cad(client, { ...args, bore, correction: boreCorrection, preview: 'required' });
+    expect(reply).toMatchObject({ isError: true, structuredContent: {
+      status: 'failed', error: dimension === 'bounds' ? 'CAD_BOUNDS_MISMATCH' : 'CAD_CORRECTION_REJECTED',
+      execution: { inference_attempts: 1 }, usage: { outputTokens: 9 },
+      correction: { result, candidate: { source_sha256: hash(Buffer.from(candidate)) },
+        checks: expect.arrayContaining([expect.objectContaining({ target: { kind: 'dimension', dimension }, change })]) },
+    } });
+    expect(reply.content).toMatchObject([{ type: 'text' }]);
+    expect(reply.structuredContent).not.toHaveProperty('artifacts');
+    expect(JSON.stringify(reply)).not.toContain(candidate);
     expect(messageRequests(a.key)).toHaveLength(1);
   });
 

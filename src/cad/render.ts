@@ -10,6 +10,10 @@ export const MAX_MESH_BYTES = Math.floor(MAX_MCP_RESPONSE_BYTES / 4) * 3;
 export const RENDER_MS = 30_000;
 
 const reasons = {
+  CAD_CORRECTION_TIMEOUT: 'Correction checks exceeded their computation budget. No files were released.',
+  CAD_CORRECTION_UNAVAILABLE: 'The CAD correction comparison failed its readiness check.',
+  CAD_CORRECTION_BASELINE: 'Select exactly the failing checks on the editable part. All other checks must pass. No inference started.',
+  CAD_CORRECTION_REJECTED: 'A required correction or regression check failed or remained unverified. No candidate files were returned.',
   CAD_VISUAL_INVALID: 'Select a distinct pair of known parts. Animation needs nonzero motion. Check each pose and its numerical range.',
   CAD_VISUAL_UNAVAILABLE: 'The assembly renderer did not pass its readiness check.',
   CAD_VISUAL_TIMEOUT: 'The assembly rendering exceeded its 30 second budget. Request a still or simplify the geometry.',

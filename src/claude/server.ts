@@ -17,6 +17,7 @@ import { Execution, RequestStopped, type RequestScope } from './execution.js';
 import { cadStatus } from '../cad/readiness.js';
 import { bounded, RelayOutputError, result } from './results.js';
 import { generateCad, generationSchema, previewPolicies } from './generation.js';
+import { correctionSchema, targetSchema } from './correction.js';
 import { targetedRevisionSchema } from './targeted.js';
 import { sceneViews } from '../cad/scene.js';
 import { visualizationSchema, visualizeCadAssembly } from './visualization.js';
@@ -99,6 +100,7 @@ export function createClaudeServer(options: {
       'Check relay.tool_requirements.cad_motion before check_cad_motion. Require aligned STL parts and explicit starting transforms. Report coverage, conservative bound or witnessed violation. A partial or unresolved check cannot certify motion.',
       'Check relay.tool_requirements.cad_clearance before check_cad_clearance. Use two authorized binary STLs, a shared mm frame and explicit named transforms. Report each sampled pose, witness, gap and uncertainty. Never infer a continuous sweep, a missing transform or physical fit.',
       'Use generate_cad only for explicit CAD creation or revision. Follow its delivery instructions for source and requested exports. Never overwrite inputs.',
+      'For a measured correction check relay.tool_requirements.cad_correction and the callable generate_cad schema. If missing, refresh Claude MCP Production. Never fall back to ordinary revision. Only with explicit permission to render the original and request one billed change, set correction.authorized and pin every file. Report each change, uncertainty and regression. Require validated status and correction.result pass before saving a new candidate. Never infer approval or retry automatically.',
       'For explicit targeted revisions, check relay.tool_requirements.targeted_revision before billing. Refresh Claude MCP Production if missing. Only with permission to compile the original, pin source.sha256 and select current findings and protected dimensions.',
       'Compare source and mesh hashes. Report regressions and unknowns even if the requested change improved. Never approve a replacement or start an independent re-review automatically.',
       'Before a requested CAD preview or bore check, compare relay.tool_requirements.cad_preview or cad_bore_checks with the callable tool. If missing, stop before billing and refresh Claude MCP Production in ChatGPT Plugins.',
@@ -160,6 +162,8 @@ export function createClaudeServer(options: {
       relay: {
         version: RELAY_VERSION, cad,
         tool_requirements: {
+          cad_correction: { tool: 'generate_cad', argument: 'correction', fields: Object.keys(correctionSchema.shape),
+            target_kinds: targetSchema.options.map(option => option.shape.kind.value) },
           targeted_revision: { tool: 'generate_cad', argument: 'targeted_revision',
             fields: Object.keys(targetedRevisionSchema.shape), dimensions: dimensionNames },
           review_handoff: { tools: ['ask_claude', 'estimate_claude_request'], schema_version: 1,
@@ -185,6 +189,7 @@ export function createClaudeServer(options: {
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
         capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'review_handoff', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
+          ...(cad.correction.ready ? ['cad_correction'] : []),
           ...(cad.visualization.ready ? ['cad_visualization'] : []),
           ...(cad.print.ready ? ['cad_print'] : []),
           ...(cad.assembly.ready ? ['cad_assembly'] : []),
@@ -349,7 +354,7 @@ export function createClaudeServer(options: {
   }, (args, extra) => execute(extra, call => handle(args, call, false)));
   server.registerTool('generate_cad', {
     title: 'Create or revise an OpenSCAD model',
-    description: 'Only for explicit CAD generation. One billed Claude call creates new editable SCAD. The relay renders it in isolation, checks the mesh and returns requested exports and an optional PNG preview. Report optional Z bore checks separately from mesh validation. With explicit permission to render the pinned original, targeted_revision compares both versions. Report comparison separately and leave adoption to the user. Use a new output name. Follow delivery to verify, save and link each file. Checks cannot establish design intent or printability. No automatic retries.',
+    description: 'Only for explicit CAD generation. One billed Claude call creates new editable SCAD. The relay renders it in isolation, checks the mesh and returns requested exports and an optional PNG preview. Report optional Z bore checks separately from mesh validation. With explicit permission to render the pinned original, targeted_revision compares both versions. For authorized measured defects use correction in revise mode instead. A failing or unverified recheck withholds all files. Report comparisons and leave adoption to the user. Use a new output name. Follow delivery to verify, save and link each file. Checks cannot establish design intent or printability. No automatic retries.',
     inputSchema: generationSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     _meta: fileMeta,

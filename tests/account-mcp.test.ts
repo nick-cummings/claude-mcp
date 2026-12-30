@@ -296,20 +296,25 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M19', version: '0.19.0', claude_configured: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M20', version: '0.20.0', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
       connected: true, relay: {
-        version: '0.19.0',
+        version: '0.20.0',
         cad: { ready: true, cube_check: { triangle_count: 12, volume_mm3: 8000 },
           clearance: { ready: true, provider_calls: 0, sample: { gap_mm: 2, collision: true } },
           motion: { ready: true, provider_calls: 0 }, assembly: { ready: true, provider_calls: 0 },
-          print: { ready: true, provider_calls: 0 }, visualization: { ready: true, provider_calls: 0 } },
+          print: { ready: true, provider_calls: 0 }, visualization: { ready: true, provider_calls: 0 },
+          correction: { ready: true, provider_calls: 0, sample: { repaired_bounds: true, unchanged_defect_rejected: true } } },
         capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens',
           'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review',
           'evidence_requests', 'revision_review', 'execution_receipts', 'openscad_generation', 'validated_binary_stl',
-          'targeted_revision', 'cad_clearance', 'cad_motion', 'cad_assembly', 'cad_print', 'cad_visualization']),
+          'targeted_revision', 'cad_clearance', 'cad_motion', 'cad_assembly', 'cad_print', 'cad_visualization', 'cad_correction']),
         tool_requirements: {
+          cad_correction: { tool: 'generate_cad', argument: 'correction',
+            fields: expect.arrayContaining(['authorized', 'units', 'part', 'targets', 'companions', 'frame',
+              'transforms', 'motion', 'rules', 'required_gap_mm', 'profile', 'wall_probes']),
+            target_kinds: expect.arrayContaining(['dimension', 'pair', 'build', 'wall', 'bed_contact', 'overhang']) },
           cad_clearance: { tool: 'check_cad_clearance', units: ['mm'],
             arguments: ['files', 'parts', 'frame', 'units', 'required_gap_mm', 'poses'],
             transform_fields: ['part', 'pivot', 'axis', 'angle_degrees', 'position'] },

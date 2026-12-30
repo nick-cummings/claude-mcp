@@ -19,7 +19,7 @@ export function applicableDimensions(bounds: BoundsCheck | undefined, bore: z.in
   });
 }
 
-function reading(part: MeasuredRevision, name: Dimension, bounds: BoundsCheck | undefined) {
+export function reading(part: MeasuredRevision, name: Dimension, bounds: BoundsCheck | undefined) {
   if (name !== 'bounds') return part.bore?.criteria[name];
   if (!bounds) return;
   return {
@@ -29,7 +29,7 @@ function reading(part: MeasuredRevision, name: Dimension, bounds: BoundsCheck | 
   };
 }
 
-function transition(before: string, after: string) {
+export function transition(before: string, after: string) {
   if (before === 'unverified' || after === 'unverified') return 'unverified';
   if (before === 'pass') return after === 'pass' ? 'preserved' : 'regressed';
   return after === 'pass' ? 'improved' : 'still_failing';

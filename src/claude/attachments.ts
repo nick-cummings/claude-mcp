@@ -289,7 +289,8 @@ export async function readAttachment(file: FileReference, options: AttachmentOpt
 }
 
 /** Prepare all inputs before a provider request. No file data or URL is persisted. */
-export async function prepareAttachments(files: FileReference[], options: AttachmentOptions = {}, captureTextAt?: number):
+export async function prepareAttachments(files: FileReference[], options: AttachmentOptions = {}, captureTextAt?: number,
+  captureStl?: (attachment: number, mesh: Buffer, sha256: string) => void):
   Promise<{ blocks: AttachmentBlock[]; receipts: AttachmentReceipt[]; selectedText?: string }> {
   const parsed = fileSchema.array().safeParse(files);
   if (!parsed.success) throw new AttachmentError('INVALID_FILE_REFERENCE');
@@ -324,6 +325,7 @@ export async function prepareAttachments(files: FileReference[], options: Attach
     }
     const declaredStl = /\.stl$/iu.test(file.file_name ?? '') || /^(?:model\/stl|application\/sla)(?:;|$)/iu.test(file.mime_type ?? '');
     if (bytes.length >= 84 && bytes.length === 84 + 50 * bytes.readUInt32LE(80)) {
+      captureStl?.(index + 1, bytes, base.sha256);
       const geometry = stl(bytes);
       const receipt: AttachmentReceipt = { ...base, media_type: 'model/stl', interpretation: 'binary_stl_summary', geometry, limitation: stlLimitation };
       receipts.push(receipt); blocks.push({ type: 'text', text: label(receipt) + stlLimitation + '\n' + JSON.stringify(geometry) });
