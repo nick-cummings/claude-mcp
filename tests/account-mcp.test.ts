@@ -271,7 +271,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     expect(provider.requests.filter(request => request.key === connection.key).map(request => request.path)).toEqual(['/v1/models']);
     expect(JSON.stringify(connection.tokens)).not.toContain(connection.key);
     const client = await connectMcp(connection.tokens.access_token);
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['get_connection_status', 'list_claude_models', 'ask_claude']);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude']);
     expect(await client.callTool({ name: 'get_connection_status', arguments: {} })).toMatchObject({ structuredContent: { connected: true, credential: { status: 'ready' } } });
     expect(await client.callTool({ name: 'list_claude_models', arguments: {} })).toMatchObject({ structuredContent: { models: [{ id: model.id, maxTokens: model.max_tokens }] } });
     expect(await ask(client)).toMatchObject({ structuredContent: { text: 'Response for complete-flow', usage: { inputTokens: 12, outputTokens: 9 } } });
@@ -292,10 +292,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M4', version: '0.4.0', claude_configured: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M5', version: '0.5.0', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
-      connected: true, relay: { version: '0.4.0', capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review']) },
+      connected: true, relay: { version: '0.5.0', capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review']) },
       management: { windowOpen: true, actions: ['replace_key', 'delete_connection'], requiresSetupBrowser: true, needsAttention: false },
       oauth: { lastRefreshedAt: null }, credential: { validationIntervalMs: 86400000, revalidationDue: false },
     });
