@@ -32,6 +32,7 @@ instructions.
 | M13 | [Carry review evidence across revisions](M13-HANDOFF.md) | Keep finding links after a rename and a requirement reorder. Reject changed base bytes and distinguish disputed results from missing evidence. |
 | M14 | [Verify a targeted CAD revision](M14-TARGETED.md) | Recenter a 6 mm bore while preserving a 20 mm envelope. Flag a reduction to 5 mm even when the position improves. |
 | M15 | [Check clearance between two parts](M15-CLEARANCE.md) | Measure the gap at a clear hinge pose, locate a collision at another angle and leave a missing transform unverified. |
+| M16 | [Verify continuous rigid motion](M16-MOTION.md) | Certify a clear hinge sweep, detect an obstruction between clear poses and retain uncertainty at ambiguous contact. |
 
 ## Current architecture
 
@@ -78,6 +79,7 @@ not assume a ChatGPT disconnect callback exists.
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
+| `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -134,6 +136,11 @@ frame. It reports a gap and witness coordinates for each measurable pose.
 Missing alignment remains unverified. Discrete checks cannot certify motion
 between poses or real-world fit.
 
+[M16](M16-MOTION.md) uses the same part placements for a continuous
+rotation or translation. It subdivides uncertain intervals until the
+geometry supports a conclusion or the computation runs out of time
+or numerical precision.
+
 ## Long-running requests
 
 [M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
@@ -154,8 +161,8 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M15, run the [clearance checks](M15-CLEARANCE.md#release-check).
-   Verify both mesh hashes, pose results, witness coordinates and zero inference
+5. For M16, run the [motion checks](M16-MOTION.md#release-check).
+   Verify both mesh hashes, interval coverage, witness coordinates and zero inference
    attempts in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful

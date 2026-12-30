@@ -214,7 +214,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     // A client may display only the beginning of the server instructions.
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
-    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'check_cad_clearance', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models']);
+    expect(tools.map(tool => tool.name).sort()).toEqual([
+      'ask_claude', 'check_cad_clearance', 'check_cad_motion', 'estimate_claude_request', 'generate_cad',
+      'get_connection_status', 'inspect_cad', 'list_claude_models',
+    ]);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
@@ -253,6 +256,22 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       } } } } },
       required_gap_mm: { type: 'number', minimum: 0 },
     });
+    const motion = tools.find(t => t.name === 'check_cad_motion')!;
+    expect(motion._meta).toEqual(clearance._meta);
+    expect(motion.annotations).toEqual(clearance.annotations);
+    expect(motion.inputSchema.required?.slice().sort()).toEqual(['files', 'motion', 'parts']);
+    expect(motion.inputSchema.properties).not.toHaveProperty('poses');
+    expect(motion.inputSchema.properties).toMatchObject({
+      files: { type: 'array', minItems: 2, maxItems: 2 },
+      parts: { type: 'array', minItems: 2, maxItems: 2 },
+      transforms: { type: 'array', maxItems: 2, items: {
+        required: expect.arrayContaining(['part', 'pivot', 'position', 'axis', 'angle_degrees']),
+      } },
+      required_gap_mm: { type: 'number', minimum: 0 },
+    });
+    expect(status.structuredContent).toMatchObject({ relay: { tool_requirements: {
+      cad_motion: { tool: motion.name, arguments: Object.keys(motion.inputSchema.properties!) },
+    } } });
     expect(inspection._meta).toEqual(tool._meta);
     expect(inspection.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(inspection.inputSchema.required).toEqual(['files']);
@@ -392,6 +411,83 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(JSON.stringify(reply)).not.toMatch(/outside.invalid|signed-url-canary|file-canary|claude-output:/);
     }
     expect(downloads.slice(start).some(d => d.url.includes('outside.invalid'))).toBe(false);
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  function motionFixture() {
+    const { poses, ...pair } = clearanceFixture();
+    return { ...pair, transforms: poses[0]!.transforms, motion: { part: 'lid', kind: 'rotation', angle_degrees: -180 } };
+  }
+
+  it('checks a full rotation interval and catches a slide obstruction missed by both ends and the midpoint', async () => {
+    const a = await linked('motion');
+    const client = await connect(a.tokens.access_token);
+    const args = motionFixture();
+    const before = providerRequests.length;
+    const run = async (motion: Record<string, unknown>, transforms: typeof args.transforms) => {
+      const start = downloads.length;
+      const reply = await client.callTool({ name: 'check_cad_motion', arguments: { ...args, transforms, motion } });
+      expect(reply.isError).not.toBe(true);
+      expect(reply.structuredContent).toMatchObject({
+        status: 'checked', frame: args.frame, units: args.units, required_gap_mm: 1, transforms, motion,
+        parts: args.parts.map(part => ({ ...part, bytes: 684, triangle_count: 12 })),
+        execution: { inference_attempts: 0, inference: 'not_sent' },
+      });
+      expect(reply.content).toMatchObject([{ type: 'text' }]);
+      expect(JSON.parse((reply.content as Array<{ text: string }>)[0]!.text)).toEqual(reply.structuredContent);
+      expect(JSON.stringify(reply)).not.toMatch(/signed-url-canary|file-canary|claude-output:|https?:\/\//);
+      expect(downloads.slice(start).map(d => d.url).sort()).toEqual(args.files.map(f => f.download_url).sort());
+      return reply.structuredContent;
+    };
+    expect(await run(args.motion, args.transforms)).toMatchObject({ result: 'pass', verified_until: 1, violation: null });
+    const [body, lid] = args.transforms;
+    // Sliding X spans [40,60], [-40,-20], [-120,-100] at t = 0, 0.5, 1.
+    // The gap is below 1 mm only for 19/160 < t < 61/160.
+    const slide = await run({ part: 'lid', kind: 'translation', offset_mm: [-160, 0, 0] },
+      [body!, { ...lid!, position: [40, 3, 1] }]);
+    expect(slide).toMatchObject({
+      result: 'fail', verified_until: expect.any(Number),
+      violation: { witness: { a: expect.any(Array), b: expect.any(Array) } },
+    });
+    const { verified_until, violation } = slide as { verified_until: number; violation: { t: number; gap_mm: number } };
+    expect(verified_until).toBeLessThanOrEqual(19 / 160);
+    expect(violation.t).toBeGreaterThan(19 / 160);
+    expect(violation.t).toBeLessThan(61 / 160);
+    expect(violation.gap_mm).toBeLessThan(1);
+    expect(await run(args.motion, [body!])).toMatchObject({ result: 'unverified', verified_until: null, violation: null });
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('rejects unauthorized, inconsistent, unavailable or stale motion checks without inference', async () => {
+    const a = await linked('motion-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = motionFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const name = 'check_cad_motion';
+    const unauthorized = await localFetch(origin + '/claude/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    expect(unauthorized.status).toBe(401);
+    const run = (extra: Record<string, unknown>) => client.callTool({ name, arguments: { ...args, ...extra } });
+    for (const invalid of [
+      { model: model.id }, { poses: [] }, { units: 'in' }, { required_gap_mm: -1 },
+      { motion: { ...args.motion, offset_mm: [1, 0, 0] } },
+      { motion: { part: 'lid', kind: 'translation', offset_mm: [1, 2] } },
+      { motion: { ...args.motion, part: 'unknown' } },
+    ]) expect((await run(invalid)).isError).toBe(true);
+    const probe = vi.spyOn(readiness, 'readyMotion').mockResolvedValue(null);
+    try {
+      expect(await run({})).toMatchObject({ isError: true, structuredContent: { error: 'CAD_MOTION_UNAVAILABLE' } });
+      expect(downloads).toHaveLength(start);
+      const legacy = await client.callTool({ name: 'check_cad_clearance', arguments: clearanceFixture() });
+      expect(legacy.structuredContent).toMatchObject({ status: 'checked' });
+    } finally { probe.mockRestore(); }
+    const stale = await run({ files: [...args.files].reverse() });
+    expect(stale).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
+    } });
+    expect(JSON.stringify(stale)).not.toMatch(/signed-url-canary|file-canary|claude-output:/);
     expect(providerRequests).toHaveLength(before);
   });
 

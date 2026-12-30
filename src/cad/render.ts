@@ -11,6 +11,7 @@ export const RENDER_MS = 30_000;
 
 const reasons = {
   CAD_ALIGNMENT_INVALID: 'Use unique part and pose names. Refer to each named part at most once per pose.',
+  CAD_MOTION_UNAVAILABLE: 'The local motion checker did not pass its readiness check.',
   CAD_CLEARANCE_UNAVAILABLE: 'The local clearance checker did not pass its readiness check.',
   CAD_CLEARANCE_TIMEOUT: 'The clearance calculation exceeded 30 seconds. Check fewer poses or simplify the meshes.',
   CAD_FILENAME_INVALID: 'Choose a shorter, distinct output stem. The complete PNG filename must fit in 255 UTF-8 bytes.',

@@ -1,5 +1,6 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
+import { measureMotion } from './motion.js';
 import { measureClearance } from './clearance.js';
 import { placeSolid, prepareSolid } from './solid.js';
 import { checkBore } from './bore.js';
@@ -107,10 +108,32 @@ export function readyClearance() {
   });
 }
 
+async function probeMotion() {
+  const cube = prepareSolid(getFixture('cube.stl')!.data);
+  const fixed = { pivot: [0,0,0], position: [0,0,0], axis: [1,0,0], angle_degrees: 0 };
+  const start = { ...fixed, position: [40,3,1] };
+  const step = async () => {};
+  const clear = await measureMotion(cube, fixed, cube, start, { kind: 'rotation', angle_degrees: 360 }, false, 1, step);
+  // Both endpoints and the midpoint are clear. A point sampler misses this.
+  const blocked = await measureMotion(cube, fixed, cube, start, { kind: 'translation', offset_mm: [-160,0,0] }, false, 0, step);
+  if (clear.result !== 'pass' || clear.verified_until !== 1 || blocked.result !== 'fail' ||
+      blocked.violation?.relation !== 'intersecting') throw new Error('Unexpected motion result');
+  return { rotation_clear: true, interior_collision: true };
+}
+
+let motionProbe: Promise<Awaited<ReturnType<typeof probeMotion>> | null> | undefined;
+export function readyMotion() {
+  return motionProbe ??= probeMotion().catch(() => {
+    motionProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore, clearance] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance()]);
+  const [check, sample, slice, bore, clearance, motion] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion()]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    motion: { ready: Boolean(motion), sample: motion, timeout_ms: RENDER_MS, provider_calls: 0 },
     clearance: { ready: Boolean(clearance), sample: clearance, timeout_ms: RENDER_MS, provider_calls: 0 },
     bore_check: { ready: Boolean(bore), sample: bore },
     preview: { ready: Boolean(check && sample), cube_check: sample, timeout_ms: RENDER_MS,

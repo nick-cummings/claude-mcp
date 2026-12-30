@@ -40,7 +40,7 @@ export function prepareSolid(mesh: Buffer) {
 }
 
 const axes = [0, 1, 2] as const;
-type Box = { min: Vec; max: Vec };
+export type Box = { min: Vec; max: Vec };
 export type Node = Box & { start: number; end: number; children?: [Node, Node] };
 
 // Split by triangle centroid, but bound every complete triangle. A box is
@@ -62,15 +62,21 @@ function tree(faces: Triangle[], start: number, end: number): Node {
   return { min, max, start, end, children: [tree(faces, start, mid), tree(faces, mid, end)] };
 }
 
-// Rigid right-handed rotation in the declared frame. Normalize before
-// taking the norm so even a large finite direction cannot overflow.
-export function placeSolid(solid: Solid, t: Transform) {
-  const { axis, pivot, angle_degrees, position } = t;
+// Normalize by the largest component first so a large finite direction cannot overflow.
+export function unitAxis(axis: number[]): Vec | undefined {
   const largest = Math.max(...axis.map(Math.abs));
   if (!largest) return;
   const unit = axis.map(v => v / largest);
   const norm = Math.hypot(...unit);
-  const x = unit[0]! / norm, y = unit[1]! / norm, z = unit[2]! / norm;
+  return [unit[0]! / norm, unit[1]! / norm, unit[2]! / norm];
+}
+
+// Rigid right-handed rotation in the declared frame.
+export function placeSolid(solid: Solid, t: Transform) {
+  const { axis, pivot, angle_degrees, position } = t;
+  const direction = unitAxis(axis);
+  if (!direction) return;
+  const [x, y, z] = direction;
   const angle = angle_degrees % 360 * Math.PI / 180;
   const c = Math.cos(angle), s = Math.sin(angle), f = 1 - c;
   let scale = Math.max(1, ...pivot.map(Math.abs), ...position.map(Math.abs));
