@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import type { CallToolResult, ContentBlock } from '@modelcontextprotocol/sdk/types.js';
+import { pack, withCadSlot } from './cad-output.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { createPreview } from '../cad/preview-job.js';
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from '../cad/preview.js';
@@ -67,26 +67,17 @@ function inputError(args: Input): string | undefined {
   if (files?.some(f => names.has(f.file_name?.trim().normalize().toLowerCase() ?? ''))) return 'Choose a new output name distinct from the inputs.';
 }
 
-function pack(output: string | Buffer, name: string, mimeType: 'text/plain' | 'model/stl' | 'image/png') {
-  const bytes = typeof output === 'string' ? Buffer.from(output) : output;
-  const uri = 'claude-output:///' + randomUUID() + '/' + encodeURIComponent(name);
-  const resource = typeof output === 'string' ? { uri, mimeType, text: output } : { uri, mimeType, blob: bytes.toString('base64') };
-  return {
-    metadata: { file_name: name, mime_type: mimeType, bytes: bytes.length, sha256: sha256(bytes), uri },
-    block: { type: 'resource', resource } satisfies ContentBlock,
-  };
+function fail(error: string, message: string, info: Record<string, unknown> = {}) {
+  return { isError: true, ...result({ ...info, status: 'failed', error, message }) };
 }
 
-// Reserve the bounded render working set before inference. No cross-request
-// data, waiting queue or retry. Other tools are unaffected by a running job.
-let busy = false;
 export async function generateCad(args: Input, services: Services, call: Execution): Promise<CallToolResult> {
-  const fail = (error: string, message: string, info: Record<string, unknown> = {}) =>
-    ({ isError: true, ...result({ ...info, status: 'failed', error, message }) });
   const invalid = inputError(args);
   if (invalid) return fail('CAD_INPUT_INVALID', invalid);
-  if (busy) return fail('CAD_BUSY', 'This instance is already processing a CAD request. No inference started.');
-  busy = true;
+  return withCadSlot(() => generate(args, services, call));
+}
+
+async function generate(args: Input, services: Services, call: Execution): Promise<CallToolResult> {
   let info: Record<string, unknown> = {};
   try {
     const { files, source, mode, description, requirements, expected_bounds_mm, max_output_tokens } = args;
@@ -149,5 +140,5 @@ export async function generateCad(args: Input, services: Services, call: Executi
     call.check();
     if (error instanceof CadError) return fail(error.code, error.message, info);
     throw error;
-  } finally { busy = false; }
+  }
 }

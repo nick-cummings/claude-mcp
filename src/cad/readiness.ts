@@ -1,5 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
+import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
 import { getFixture, sha256 } from '../fixtures.js';
+import { createSection } from './section-job.js';
 import { createPreview } from './preview-job.js';
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from './preview.js';
 import { validateMesh } from './mesh.js';
@@ -42,12 +44,30 @@ export function readyPreview() {
   });
 }
 
+async function probeSection() {
+  const mesh = getFixture('cube.stl')!.data;
+  const { png, report } = await createSection(mesh, validateMesh(mesh).bounds_mm, { axis: 'z', position: 1 },
+    'mm', new AbortController().signal, performance.now() + RENDER_MS);
+  if (report.loop_count !== 1 || report.area !== 400) throw new Error('Unexpected test slice');
+  return { ...report, sha256: sha256(png), bytes: png.length };
+}
+
+let sectionProbe: Promise<Awaited<ReturnType<typeof probeSection>> | null> | undefined;
+export function readySection() {
+  return sectionProbe ??= probeSection().catch(() => {
+    sectionProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample] = await Promise.all([readyWorker(), readyPreview()]);
+  const [check, sample, slice] = await Promise.all([readyWorker(), readyPreview(), readySection()]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
     preview: { ready: Boolean(check && sample), cube_check: sample, timeout_ms: RENDER_MS,
       width_px: PREVIEW_WIDTH, height_px: PREVIEW_HEIGHT },
+    inspection: { ready: Boolean(sample && slice), openscad_ready: Boolean(check && sample && slice),
+      section_check: slice, section_timeout_ms: RENDER_MS, max_source_bytes: MAX_MCP_RESPONSE_BYTES, provider_calls: 0 },
     render_timeout_ms: RENDER_MS, max_mesh_bytes: MAX_MESH_BYTES,
   };
 }

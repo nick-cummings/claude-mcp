@@ -10,6 +10,13 @@ export const MAX_MESH_BYTES = Math.floor(MAX_MCP_RESPONSE_BYTES / 4) * 3;
 export const RENDER_MS = 30_000;
 
 const reasons = {
+  CAD_FILENAME_INVALID: 'Choose a shorter, distinct output stem. The complete PNG filename must fit in 255 UTF-8 bytes.',
+  CAD_INPUT_INVALID: 'Select one binary STL or explicitly select a self-contained .scad source for OpenSCAD inspection.',
+  CAD_HASH_MISMATCH: 'The input file does not match the supplied SHA-256. Check the selected version.',
+  CAD_SECTION_OUT_OF_RANGE: 'Select a section strictly inside the mesh bounds on its axis, using the original file coordinates.',
+  CAD_SECTION_AMBIGUOUS: 'The plane touches ambiguous geometry. Choose a different position away from coincident faces or tangencies.',
+  CAD_SECTION_FAILED: 'Unable to produce a reliable section image for this mesh.',
+  CAD_SECTION_TIMEOUT: 'The section job exceeded the 30 second processing deadline. Request fewer cuts or simplify the model.',
   CAD_SOURCE_INVALID: 'Expected complete, self-contained UTF-8 OpenSCAD without external file access.',
   CAD_WORKER_FAILED: 'The isolated OpenSCAD worker was unavailable or exited unexpectedly.',
   CAD_RENDER_FAILED: 'OpenSCAD reported a warning, an error or no 3D output.',

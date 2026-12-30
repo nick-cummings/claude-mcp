@@ -15,6 +15,7 @@ import { Execution, RequestStopped, type RequestScope } from './execution.js';
 import { cadStatus } from '../cad/readiness.js';
 import { bounded, RelayOutputError, result } from './results.js';
 import { generateCad, generationSchema, previewPolicies } from './generation.js';
+import { inspectCad, inspectionFormats, inspectionSchema, inspectionUnits } from './inspection.js';
 import { receipt } from './pricing.js';
 import { completed, reviewQuestion, validateReview } from './review.js';
 import { bindRevision, revisionInputError, revisionSchema } from './revision.js';
@@ -81,6 +82,7 @@ export function createClaudeServer(options: {
       'Only for complete output, verify exact UTF-8 byte count and SHA-256, save to ChatGPT Library and give a download link after success.',
       'Report incomplete output or failed delivery. Never link a claude-output: URI.',
       'Check execution.inference on a failure. An unknown outcome may incur charges. Never automatically repeat an inference after a timeout, cancellation or lost response.',
+      'For an authorized existing model use inspect_cad without inference. Only select openscad for explicitly requested compilation of self-contained SCAD. Never send inspection evidence to Claude automatically.',
       'Use generate_cad only for explicit CAD creation or revision. Follow its delivery instructions for source and requested exports. Never overwrite inputs.',
       'Before a requested CAD preview, compare relay.tool_requirements.cad_preview with the callable tool. If missing, stop before billing and refresh Claude MCP Production in ChatGPT Plugins.',
       'Use revision_review to compare named versions with prior findings and caller-run tests. Pin known file hashes. Surface disputes and next steps. Never claim Claude ran a test.',
@@ -138,11 +140,14 @@ export function createClaudeServer(options: {
       relay: {
         version: RELAY_VERSION, cad,
         tool_requirements: {
+          cad_inspection: { tool: 'inspect_cad', arguments: Object.keys(inspectionSchema.shape),
+            fields: { format: inspectionFormats, units: inspectionUnits } },
           cad_preview: { tool: 'generate_cad', fields: { preview: previewPolicies } },
           instructions: 'Compare the requested feature with your callable schema before billing. If missing, refresh Claude MCP Production in ChatGPT Plugins and check again.',
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
-        capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : [])],
+        capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
+          ...(cad.inspection.ready ? ['cad_inspection'] : []), ...(cad.inspection.openscad_ready ? ['openscad_inspection'] : [])],
         file_inputs: { max_file_bytes: MAX_FILE_BYTES, max_batch_bytes: MAX_BATCH_BYTES, persistence: 'request_memory_only' },
       },
       management: {
@@ -280,5 +285,14 @@ export function createClaudeServer(options: {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => execute(extra, call => generateCad(args, options, call), 'cad'));
+  server.registerTool('inspect_cad', {
+    title: 'Inspect an existing CAD model',
+    description: 'Inspect one authorized binary STL without inference or regeneration. Optional isolated OpenSCAD compilation requires an explicit request. Return native-unit geometry, hashes, a three-view PNG and requested plane sections. Omit units when unknown. Follow delivery to verify and save images. No automatic sharing with Claude.',
+    inputSchema: inspectionSchema,
+    annotations: { ...readonly, openWorldHint: true },
+    _meta: fileMeta,
+  }, (args, extra) => execute(extra, call => inspectCad(args, {
+    publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
+  }, call), 'cad'));
   return server;
 }
