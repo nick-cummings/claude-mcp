@@ -1,5 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
+import { measureClearance } from './clearance.js';
+import { placeSolid, prepareSolid } from './solid.js';
 import { checkBore } from './bore.js';
 import { boreFixture, getFixture, sha256 } from '../fixtures.js';
 import { createSection } from './section-job.js';
@@ -87,10 +89,29 @@ export function readyBore() {
   });
 }
 
+async function probeClearance() {
+  const cube = prepareSolid(getFixture('cube.stl')!.data);
+  const place = (position: number[]) => placeSolid(cube, { pivot: [0, 0, 0], axis: [1, 0, 0], angle_degrees: 0, position })!;
+  const fixed = place([0, 0, 0]);
+  const apart = await measureClearance(fixed, place([22, 0, 0]), 1, async () => {});
+  const overlap = await measureClearance(fixed, place([10, 3, 1]), 1, async () => {});
+  if (apart.gap_mm !== 2 || apart.result !== 'pass' || overlap.relation !== 'intersecting') throw new Error('Unexpected part clearance');
+  return { gap_mm: apart.gap_mm, collision: true };
+}
+
+let clearanceProbe: Promise<Awaited<ReturnType<typeof probeClearance>> | null> | undefined;
+export function readyClearance() {
+  return clearanceProbe ??= probeClearance().catch(() => {
+    clearanceProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore()]);
+  const [check, sample, slice, bore, clearance] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance()]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    clearance: { ready: Boolean(clearance), sample: clearance, timeout_ms: RENDER_MS, provider_calls: 0 },
     bore_check: { ready: Boolean(bore), sample: bore },
     preview: { ready: Boolean(check && sample), cube_check: sample, timeout_ms: RENDER_MS,
       width_px: PREVIEW_WIDTH, height_px: PREVIEW_HEIGHT },

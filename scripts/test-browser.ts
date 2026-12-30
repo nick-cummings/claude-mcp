@@ -140,9 +140,13 @@ try {
   checks.push('A valid synthetic key finishes consent and returns a PKCE authorization code without password setup');
 
   const mcpA = await connect(tokensA.access_token);
-  assert.deepEqual((await mcpA.listTools()).tools.map(tool => tool.name), ['get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude', 'generate_cad', 'inspect_cad']);
+  assert.deepEqual((await mcpA.listTools()).tools.map(tool => tool.name), [
+    'get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude',
+    'generate_cad', 'inspect_cad', 'check_cad_clearance',
+  ]);
   const statusA = await mcpA.callTool({ name: 'get_connection_status', arguments: {} });
   assert.equal((structured(statusA).credential as { status?: string })?.status, 'ready');
+  assert.equal((structured(statusA).relay as { cad: { clearance: { ready: boolean } } }).cad.clearance.ready, true);
   const models = await mcpA.callTool({ name: 'list_claude_models', arguments: {} });
   assert.equal((structured(models).models as { id: string }[])?.[0]?.id, model.id);
   checks.push('Browser-issued OAuth tokens initialize MCP and authorize status and synthetic model metadata');

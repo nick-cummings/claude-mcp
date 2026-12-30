@@ -214,7 +214,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     // A client may display only the beginning of the server instructions.
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
-    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models']);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['ask_claude', 'check_cad_clearance', 'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models']);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
@@ -241,6 +241,18 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       },
     } });
     const inspection = tools.find(t => t.name === 'inspect_cad')!;
+    const clearance = tools.find(t => t.name === 'check_cad_clearance')!;
+    expect(clearance._meta).toEqual(tool._meta);
+    expect(clearance.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(clearance.inputSchema.required).toEqual(expect.arrayContaining(['files', 'parts', 'poses']));
+    expect(clearance.inputSchema.properties).toMatchObject({
+      files: { type: 'array', minItems: 2, maxItems: 2 },
+      parts: { type: 'array', minItems: 2, maxItems: 2, items: { properties: { name: { type: 'string' }, sha256: { type: 'string' } } } },
+      poses: { type: 'array', items: { properties: { transforms: { type: 'array', items: {
+        required: expect.arrayContaining(['part', 'pivot', 'position', 'axis', 'angle_degrees']),
+      } } } } },
+      required_gap_mm: { type: 'number', minimum: 0 },
+    });
     expect(inspection._meta).toEqual(tool._meta);
     expect(inspection.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(inspection.inputSchema.required).toEqual(['files']);
@@ -309,6 +321,79 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
 
   const inspect = (client: Client, ref: FileReference, options: Record<string, unknown> = {}) =>
     client.callTool({ name: 'inspect_cad', arguments: { files: [ref], ...options } });
+
+  function clearanceFixture() {
+    const cube = getFixture('cube.stl')!.data;
+    const lid = Buffer.from(cube);
+    // Identical geometry with different STL headers catches swapped references.
+    lid.write(randomUUID());
+    const parts = [{ name: 'body', sha256: hash(cube) }, { name: 'lid', sha256: hash(lid) }];
+    const refs = [file(cube, 'body.stl', 'model/stl'), file(lid, 'lid.stl', 'model/stl')];
+    const fixed = { part: 'body', pivot: [0, 0, 0], axis: [1, 0, 0], angle_degrees: 0, position: [0, 0, 0] };
+    const pose = (name: string, position: number[]) => ({ name, transforms: [fixed, { ...fixed, part: 'lid', position }] });
+    return { files: refs, parts, frame: 'assembly', units: 'mm', required_gap_mm: 1,
+      poses: [pose('clear', [22, 0, 0]), pose('tight', [20.5, 0, 0]), pose('collision', [10, 3, 1]),
+        { name: 'missing', transforms: [fixed] }] };
+  }
+
+  it('checks distinct poses on the same two pinned meshes without provider calls or file output', async () => {
+    const a = await linked('clearance');
+    const client = await connect(a.tokens.access_token);
+    const args = clearanceFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const reply = await client.callTool({ name: 'check_cad_clearance', arguments: args });
+    expect(reply.isError).not.toBe(true);
+    expect(reply.structuredContent).toMatchObject({
+      status: 'checked', frame: args.frame, units: args.units, execution: { inference_attempts: 0, inference: 'not_sent' },
+      parts: args.parts.map(part => ({ ...part, bytes: 684, triangle_count: 12 })),
+      poses: [
+        { ...args.poses[0], result: 'pass', relation: 'separated', gap_mm: expect.closeTo(2, 6) },
+        { ...args.poses[1], result: 'fail', relation: 'separated', gap_mm: expect.closeTo(0.5, 6) },
+        { ...args.poses[2], result: 'fail', relation: 'intersecting', gap_mm: 0,
+          witness: { a: expect.any(Array), b: expect.any(Array) } },
+        { name: 'missing', result: 'unverified', relation: 'unverified', gap_mm: null, witness: null },
+      ],
+    });
+    expect(reply.content).toMatchObject([{ type: 'text' }]);
+    const [block] = reply.content as Array<{ text: string }>;
+    expect(JSON.parse(block!.text)).toEqual(reply.structuredContent);
+    expect(JSON.stringify(reply)).not.toMatch(/signed-url-canary|file-canary|claude-output:|https?:\/\//);
+    expect(downloads.slice(start).map(d => d.url).sort()).toEqual(args.files.map(f => f.download_url).sort());
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('rejects unauthorized clearance calls, invalid transforms, stale pins and malformed STL inputs', async () => {
+    const a = await linked('clearance-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = clearanceFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const name = 'check_cad_clearance';
+    const unauthorized = await localFetch(origin + '/claude/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    expect(unauthorized.status).toBe(401);
+    const run = (extra: Record<string, unknown>) => client.callTool({ name, arguments: { ...args, ...extra } });
+    const [fixed, lid] = args.poses[0]!.transforms;
+    for (const invalid of [{ files: args.files.slice(1) }, { required_gap_mm: -1 }, { model: model.id },
+      { poses: [{ name: 'invalid', transforms: [fixed, { ...lid, position: [1, 2] }] }] }]) {
+      expect((await run(invalid)).isError).toBe(true);
+    }
+    expect(downloads).toHaveLength(start);
+    const cases = [
+      [{ files: [{ ...args.files[0], download_url: 'https://outside.invalid/blocked' }, args.files[1]] }, 'HOST_NOT_ALLOWED'],
+      [{ files: [...args.files].reverse() }, 'CAD_HASH_MISMATCH'],
+      [{ files: [args.files[0], file(Buffer.alloc(84), 'invalid.stl', 'model/stl')], parts: [args.parts[0], { name: 'lid' }] }, 'CAD_MESH_INVALID'],
+    ] as const;
+    for (const [input, error] of cases) {
+      const reply = await run(input);
+      expect(reply).toMatchObject({ isError: true, structuredContent: { error, execution: { inference_attempts: 0 } } });
+      expect(reply.content).toHaveLength(1);
+      expect(JSON.stringify(reply)).not.toMatch(/outside.invalid|signed-url-canary|file-canary|claude-output:/);
+    }
+    expect(downloads.slice(start).some(d => d.url.includes('outside.invalid'))).toBe(false);
+    expect(providerRequests).toHaveLength(before);
+  });
 
   const bore = { axis: 'z', center: [10, 10], diameter: 6, through: true, tolerance: { center: 0.01, diameter: 0.01 } };
 

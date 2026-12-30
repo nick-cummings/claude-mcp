@@ -31,6 +31,7 @@ instructions.
 | M12 | [Check a Z-aligned bore](M12-BORE.md) | Pass a centered bore, measure a 2 mm shift, detect a thin obstruction and leave ambiguous profiles unverified. |
 | M13 | [Carry review evidence across revisions](M13-HANDOFF.md) | Keep finding links after a rename and a requirement reorder. Reject changed base bytes and distinguish disputed results from missing evidence. |
 | M14 | [Verify a targeted CAD revision](M14-TARGETED.md) | Recenter a 6 mm bore while preserving a 20 mm envelope. Flag a reduction to 5 mm even when the position improves. |
+| M15 | [Check clearance between two parts](M15-CLEARANCE.md) | Measure the gap at a clear hinge pose, locate a collision at another angle and leave a missing transform unverified. |
 
 ## Current architecture
 
@@ -45,7 +46,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
 | `src/claude/` | Model metadata, explicit text history, request-scoped attachments, review validation, caller-owned handoffs and visible response files |
-| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, dimensional comparisons, plane sections and PNG rendering |
+| `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, dimensional comparisons, plane sections, PNG rendering and clearance checks |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -76,6 +77,7 @@ not assume a ChatGPT disconnect callback exists.
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and JSON handoff, and a requested embedded UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
+| `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -127,6 +129,11 @@ explicitly requested revision. The worker renders the pinned source before
 inference and the candidate afterward. The relay compares both meshes against
 the same targets. The caller retains the original and decides on adoption.
 
+[M15](M15-CLEARANCE.md) compares two validated meshes in a caller-defined
+frame. It reports a gap and witness coordinates for each measurable pose.
+Missing alignment remains unverified. Discrete checks cannot certify motion
+between poses or real-world fit.
+
 ## Long-running requests
 
 [M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
@@ -147,9 +154,9 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M14, run the [targeted revision checks](M14-TARGETED.md#release-check).
-   Verify the [handoff](M13-HANDOFF.md), measurements, artifact digests and
-   [execution receipts](M9-RELIABILITY.md#reading-a-receipt).
+5. For M15, run the [clearance checks](M15-CLEARANCE.md#release-check).
+   Verify both mesh hashes, pose results, witness coordinates and zero inference
+   attempts in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

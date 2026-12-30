@@ -10,6 +10,9 @@ export const MAX_MESH_BYTES = Math.floor(MAX_MCP_RESPONSE_BYTES / 4) * 3;
 export const RENDER_MS = 30_000;
 
 const reasons = {
+  CAD_ALIGNMENT_INVALID: 'Use unique part and pose names. Refer to each named part at most once per pose.',
+  CAD_CLEARANCE_UNAVAILABLE: 'The local clearance checker did not pass its readiness check.',
+  CAD_CLEARANCE_TIMEOUT: 'The clearance calculation exceeded 30 seconds. Check fewer poses or simplify the meshes.',
   CAD_FILENAME_INVALID: 'Choose a shorter, distinct output stem. The complete PNG filename must fit in 255 UTF-8 bytes.',
   CAD_INPUT_INVALID: 'Select one binary STL or explicitly select a self-contained .scad source for OpenSCAD inspection.',
   CAD_HASH_MISMATCH: 'The input file does not match the supplied SHA-256. Check the selected version.',
