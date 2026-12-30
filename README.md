@@ -73,6 +73,7 @@ inference check.
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
+| `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -257,6 +258,19 @@ fractions of the requested travel. Unresolved contact stays unverified
 when no positive margin was requested. This rigid check cannot predict
 how a spring catch will flex.
 
+## Check an assembly and its stops
+
+Use [`check_cad_assembly`](docs/M17-ASSEMBLY.md) to check all pairs
+of aligned binary STLs in one request. Supply a static assembly or move
+one part through a rotation or straight slide. For example, a bolt can
+touch a stop at the end of its travel while maintaining 1 mm of clearance
+from a guide. The checker still examines the guide against the stop.
+
+Set `allow_touch` only for a specified pair and time. A supporting plane
+can prove that the parts cannot penetrate each other. Overlap still
+fails when demonstrated, and ambiguous contact remains unverified.
+An assembly passes only if every pair passes.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -368,6 +382,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M14 targeted CAD revisions and regression checks](docs/M14-TARGETED.md)
 - [M15 clearance between two parts at specified poses](docs/M15-CLEARANCE.md)
 - [M16 continuous hinge and slide checks](docs/M16-MOTION.md)
+- [M17 assembly clearance and intentional contact](docs/M17-ASSEMBLY.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

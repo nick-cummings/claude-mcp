@@ -9,7 +9,7 @@ export type Step = () => Promise<void>;
 // A positive surface separation alone does not rule out containment. Keep
 // one vertex on *each* connected surface, including internal cavity walls.
 export function prepareSolid(mesh: Buffer) {
-  const { triangle_count } = validateMesh(mesh);
+  const { triangle_count, bounds_mm } = validateMesh(mesh);
   const vertices: Vec[] = [], faces: Vec[] = [];
   const index = new Map<string, number>();
   const parent: number[] = [];
@@ -36,7 +36,7 @@ export function prepareSolid(mesh: Buffer) {
     faces.push([a, b, c]);
   }
   const samples = parent.flatMap((p, i) => p === i ? [i] : []);
-  return { vertices, faces, samples, triangle_count };
+  return { vertices, faces, samples, triangle_count, bounds_mm };
 }
 
 const axes = [0, 1, 2] as const;

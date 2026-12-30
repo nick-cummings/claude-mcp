@@ -9,7 +9,8 @@ type Observation = Awaited<ReturnType<typeof measureClearance>> & { t: number };
 export const motionMethod = 'Initial solid containment and separation, then adaptive swept box and triangle projection bounds over the entire motion. Violations use direct pose measurements.';
 export class MotionBudgetExceeded extends Error {}
 
-// This target only stops refinement of an already witnessed violation.
+// This target only stops refinement around a measured violation or an
+// unresolved assembly contact.
 // It never closes a gap in a passing certificate.
 const localization = 0.001;
 
@@ -44,12 +45,12 @@ export function unknownMotion(reason: string) {
 }
 
 export async function measureMotion(fixedSolid: Solid, fixedPose: Transform, movingSolid: Solid, start: Transform,
-  motion: Motion, movingFirst: boolean, required: number, step: Step) {
+  motion: Motion, movingFirst: boolean, required: number, step: Step, localizeContact = false) {
   let violation: Observation | null = null, unresolved: Observation | null = null;
   let epsilon_mm: number | null = null;
   let verified: number | null = null, lower = Infinity, observations = 0, certified = 0;
   function report(reason?: string) {
-    const result = violation ? 'fail' : verified === 1 ? 'pass' : 'unverified';
+    const result: 'pass' | 'fail' | 'unverified' = violation ? 'fail' : verified === 1 ? 'pass' : 'unverified';
     return { result, verified_until: verified, lower_bound_mm: result === 'pass' ? lower : null, violation,
       epsilon_mm, observations, certified_intervals: certified, unresolved, ...(reason ? { reason } : {}) };
   }
@@ -111,6 +112,11 @@ export async function measureMotion(fixedSolid: Solid, fixedPose: Transform, mov
       const sample = await observe(moving, mid);
       if (verified === null) return report('The initial pose was unresolved.');
       if (violation && (earliestFailure - lo) * path.length <= localization) return report();
+      // An assembly touch rule without a supporting plane cannot certify
+      // this known ambiguous pose. Preserve the prefix and any violation.
+      if (localizeContact && unresolved && (earliestIssue - lo) * path.length <= localization) {
+        return report('The measured contact could not be certified as nonpenetrating within the declared scope.');
+      }
       if (2 * half * path.length <= epsilon) return report('Insufficient separation to certify this interval at numerical resolution.');
       if (sample.result !== 'fail') stack.push([mid, hi]);
       stack.push([lo, mid]);
