@@ -1,8 +1,9 @@
 # M7 revision review
 
 Use `mode: "revision_review"` to compare a known base with a current version.
-The caller supplies the prior issues and any counterarguments. For a blind
-assessment without that history, use [independent review](M4-REVIEWS.md).
+The caller supplies prior issues directly or imports them from a saved
+[review handoff](M13-HANDOFF.md). For a blind assessment without that
+history, use [independent review](M4-REVIEWS.md).
 
 ## Example
 
@@ -51,8 +52,10 @@ comparison without generating an answer.
   objection. Include relevant facts rather than a desired conclusion.
 - Optional `tests` have unique string IDs, a version label, requirement ID,
   `pass`, `fail` or `inconclusive` result, and a nonblank description of
-  the method and observation. Treat them as caller-supplied evidence. Claude
-  and the relay do not execute tests or verify their provenance.
+  the observation. Use `method` for the procedure and `artifact_sha256` to
+  pin a file within that version. Both fields are optional. Treat the tests
+  as caller-supplied evidence. Claude and the relay do not execute them or
+  verify their provenance.
 
 ## Read the comparison
 
@@ -81,11 +84,12 @@ the change. Every violated criterion must have an open or new finding.
 [M6 evidence requests](M6-EVIDENCE.md) remain advisory. Check the substance
 of all claims and decide locally whether to run another test.
 
-For the next revision, carry forward unresolved and new findings with their
-IDs and issues, update the version assignments, and supply the relevant tests.
-Do not reuse IDs for different issues. The relay stores no history. Structured
-checks validate references and consistency within each call. The caller
-maintains continuity across calls.
+For the next revision, carry forward unresolved findings with their IDs and
+issues, update the version assignments and supply the relevant tests. To
+import them automatically, set `revision.prior_findings` to `[]` and supply
+`revision.handoff_json` as described in [M13](M13-HANDOFF.md). The relay
+stores no history. Keep the files and handoff together and avoid reusing
+an ID for another issue.
 
 Truncated and malformed reports retain the visible answer and usage. They
 provide no parsed comparison or downloadable file. A valid requested JSON

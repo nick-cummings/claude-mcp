@@ -39,7 +39,7 @@ export function createApp(options: AppOptions = {}) {
     publicOrigin = url.origin;
   }
   const publicMode = options.publicMode === true;
-  const phase = options.claude ? 'M12' : 'M0';
+  const phase = options.claude ? 'M13' : 'M0';
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
   app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase, description: 'Claude file and text relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));

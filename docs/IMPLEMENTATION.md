@@ -29,6 +29,7 @@ instructions.
 | M10 | [Optional PNG previews of generated models](M10-PREVIEWS.md) | Show a shifted bore in top view. Match the preview to the delivered STL by SHA-256 within one inference. |
 | M11 | [Standalone CAD inspection and cross-sections](M11-INSPECTION.md) | Reopen a saved STL by digest and expose a blind pocket in an authorized SCAD model with zero inference attempts. |
 | M12 | [Check a Z-aligned bore](M12-BORE.md) | Pass a centered bore, measure a 2 mm shift, detect a thin obstruction and leave ambiguous profiles unverified. |
+| M13 | [Carry review evidence across revisions](M13-HANDOFF.md) | Keep finding links after a rename and a requirement reorder. Reject changed base bytes and distinguish disputed results from missing evidence. |
 
 ## Current architecture
 
@@ -42,7 +43,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/auth/` | OAuth metadata, registration, PKCE, connection-bound codes/tokens, refresh, revocation, browser capability sessions |
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
-| `src/claude/` | Model metadata, explicit text history, request-scoped source/image attachments and visible response files |
+| `src/claude/` | Model metadata, explicit text history, request-scoped attachments, review validation, caller-owned handoffs and visible response files |
 | `src/cad/` | Restricted OpenSCAD worker, readiness checks, binary STL validation, bore measurements, plane sections and PNG rendering |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
@@ -71,7 +72,7 @@ not assume a ChatGPT disconnect callback exists.
 | `get_connection_status` | `{}` | Masked status, renewal and validation diagnostics, relay version, capabilities, and settings URL. No provider call |
 | `list_claude_models` | `{}` | Available models, limits and capabilities through the connected key |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
-| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and a requested embedded UTF-8 file |
+| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and JSON handoff, and a requested embedded UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 
@@ -140,8 +141,8 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M12, run the [native bore checks](M12-BORE.md#release-check).
-   Verify the mesh digests and [execution receipts](M9-RELIABILITY.md#reading-a-receipt).
+5. For M13, run the [native handoff checks](M13-HANDOFF.md#release-check).
+   Verify finding links, artifact digests and [execution receipts](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

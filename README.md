@@ -68,7 +68,7 @@ inference check.
 | `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
-| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
+| `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review with JSON handoff and requested UTF-8 file |
 | `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 
@@ -143,6 +143,16 @@ unverified. New findings are listed separately. The relay checks file
 assignments, optional SHA-256 pins, test references and verdict consistency.
 The caller keeps the history and decides how to settle disagreements.
 See the [comparison example](docs/M7-REVISIONS.md).
+
+### Carry findings into the next review
+
+Keep the [JSON handoff](docs/M13-HANDOFF.md) from a valid review alongside
+the files you reviewed. The relay links issues to requirements by stable IDs
+and records which bytes supplied the evidence. For the next comparison, pass
+`JSON.stringify(review.handoff)` in `revision.handoff_json` and set
+`revision.prior_findings` to `[]`. You can reorder requirements and rename
+files. A change to the base file contents stops the call before inference.
+Omit the entire `revision` object for a fresh independent review.
 
 ### Files
 
@@ -317,6 +327,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M10 previews of generated CAD models](docs/M10-PREVIEWS.md)
 - [M11 inspection and cross-sections of existing models](docs/M11-INSPECTION.md)
 - [M12 dimensional checks for a Z-aligned bore](docs/M12-BORE.md)
+- [M13 review handoffs and evidence across revisions](docs/M13-HANDOFF.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

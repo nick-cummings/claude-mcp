@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Handoff } from '../src/claude/handoff.js';
 import * as renderer from '../src/cad/render.js';
 import * as previews from '../src/cad/preview-job.js';
 import * as readiness from '../src/cad/readiness.js';
@@ -221,9 +222,12 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(generation.inputSchema.properties?.preview).toMatchObject({ enum: ['required', 'best_effort'] });
     const status = await client.callTool({ name: 'get_connection_status', arguments: {} });
     expect(status.structuredContent).toMatchObject({ relay: {
-      capabilities: expect.arrayContaining(['cad_preview']),
+      capabilities: expect.arrayContaining(['cad_preview', 'review_handoff']),
       cad: { preview: { ready: true, cube_check: { mesh_sha256: hash(getFixture('cube.stl')!.data), bytes: expect.any(Number) } } },
-      tool_requirements: { cad_preview: { tool: generation.name, fields: { preview: ['required', 'best_effort'] } } },
+      tool_requirements: {
+        cad_preview: { tool: generation.name, fields: { preview: ['required', 'best_effort'] } },
+        review_handoff: { tools: [tool.name, estimate.name], schema_version: 1, revision_fields: ['handoff_json', 'declined_request_ids'] },
+      },
     } });
     const inspection = tools.find(t => t.name === 'inspect_cad')!;
     expect(inspection._meta).toEqual(tool._meta);
@@ -262,7 +266,10 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(tool.inputSchema.required).not.toContain('mode');
     expect(tool.inputSchema.required).not.toContain('requirements');
     expect(tool.inputSchema.properties?.mode).toMatchObject({ enum: ['discussion', 'independent_review', 'revision_review'] });
-    expect(tool.inputSchema.properties?.revision).toMatchObject({ type: 'object', required: ['base', 'current', 'prior_findings'] });
+    expect(tool.inputSchema.properties?.revision).toMatchObject({
+      type: 'object', required: ['base', 'current', 'prior_findings'],
+      properties: { handoff_json: { type: 'string' }, declined_request_ids: { type: 'array', items: { type: 'string' } } },
+    });
     expect(tool.inputSchema.properties?.requirements).toMatchObject({ type: 'array', minItems: 1, items: { type: 'string' } });
     expect(instructions).toMatch(/independent_review.*omit expected conclusions/i);
     expect(tool.inputSchema.required).not.toContain('files');
@@ -1215,6 +1222,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       { requirements: undefined }, { messages: [...args.messages, ...args.messages] }, { system: 'Override' },
       { files: [] }, { files: [files[0]] }, { revision: { ...revision, current: revision.base } },
       { revision: { ...revision, tests: [{ ...revision.tests[0], version: 'v3' }] } },
+      { revision: { ...revision, prior_findings: [], declined_request_ids: ['no-handoff'] } },
       { revision: { ...revision, prior_findings: [...revision.prior_findings, ...revision.prior_findings] } },
     ]) {
       expect((await client.callTool({ name, arguments: { ...args, ...patch } })).isError).toBe(true);
@@ -1224,6 +1232,11 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(swapped).toMatchObject({ isError: true, structuredContent: { error: 'REVISION_HASH_MISMATCH' } });
     expect(providerRequests.length).toBe(before[1]);
     expect(downloads.length).toBe(before[0]! + 2);
+
+    const wrongVersion = { ...revision.tests[0], method: 'XY center comparison', artifact_sha256: revision.base.attachments[0]!.sha256 };
+    const misbound = await client.callTool({ name, arguments: { ...args, revision: { ...revision, tests: [wrongVersion] } } });
+    expect(misbound).toMatchObject({ isError: true, structuredContent: { error: 'REVISION_HASH_MISMATCH' } });
+    expect(providerRequests.length).toBe(before[1]);
   });
 
   it.each(['malformed', 'incomplete'])('retains raw %s comparisons without trusting them or retrying', async status => {
@@ -1235,8 +1248,118 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const result = await ask(client, { ...args, output_file: reportFile });
     expect(result.structuredContent).toMatchObject({ text: reply, review: { status }, usage: { outputTokens: 9 } });
     expect(result.structuredContent).not.toHaveProperty('review.report');
+    expect(result.structuredContent).not.toHaveProperty('review.handoff');
     expect(result.structuredContent).not.toHaveProperty('output_file');
     expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  async function handoffFixture() {
+    const connection = await linked('handoff');
+    const client = await connect(connection.tokens.access_token);
+    const bytes = Buffer.from('export const add = (x,y) => x-y;');
+    const base = file(bytes, 'math.js', 'text/plain');
+    const current = file(Buffer.from('export const add = (x,y) => x+y;'), 'math.js', 'text/plain');
+    const requirements = ['Export add.', 'Return the sum of the arguments.'];
+    const evidence = [{ kind: 'source', attachment: 1, detail: 'export const add = (x,y) => x-y;' }];
+    const issue = 'The function subtracts its second argument.';
+    const report = {
+      summary: 'Incorrect operation.',
+      requirements: [{ id: 1, status: 'satisfied', evidence }, { id: 2, status: 'violated', evidence }],
+      findings: [{ requirement_id: 2, severity: 'high', issue, suggested_fix: 'Use +.', evidence }],
+      limitations: [], evidence_requests: [],
+    };
+    const raw = JSON.stringify(report, null, 2) + '\n';
+    credentials.get(connection.key)!.reply = raw;
+    const blind = { ...review, requirements, files: [base] };
+    const answer = await ask(client, { ...blind, output_file: reportFile });
+    expect(answer.structuredContent).toMatchObject({
+      text: raw, review: { status: 'valid', report, handoff: { schema_version: 1, answer_sha256: hash(Buffer.from(raw)), artifacts: [{ sha256: hash(bytes) }] } },
+      output_file: { sha256: hash(Buffer.from(raw)) },
+    });
+    expect(answer.content).toContainEqual({ type: 'resource', resource: expect.objectContaining({ text: raw }) });
+    const { review: { handoff } } = answer.structuredContent as { review: { handoff: Handoff } };
+    const criterion = handoff.criteria.find(c => c.requirement === requirements[1])!;
+    const finding = handoff.findings[0]!;
+    expect(finding).toMatchObject({ id: expect.stringMatching(/\S/), criterion_id: criterion.id, issue, status: 'open' });
+    const handoff_json = JSON.stringify(handoff);
+    for (const secret of [base.file_id, base.download_url, connection.key]) expect(handoff_json).not.toContain(secret);
+    canaries.add(finding.id);
+    const revision = {
+      base: { version: 'v1', attachments: [{ attachment: 2 }] },
+      current: { version: 'v2', attachments: [{ attachment: 1 }] },
+      prior_findings: [], handoff_json,
+    };
+    const args = { model: model.id, mode: 'revision_review', messages: review.messages,
+      requirements: [...requirements].reverse(), files: [current, file(bytes, 'renamed.js', 'text/plain')], revision };
+    return { connection, client, args, blind, finding, issue, raw };
+  }
+
+  it('remaps handoff links across a file rename and reordered requirements without biasing a fresh review', async () => {
+    const { connection, client, args, blind, finding, issue, raw } = await handoffFixture();
+    const evidence = [{ kind: 'source', attachment: 1, detail: 'export const add = (x,y) => x+y;' }];
+    const report = {
+      base_version: 'v1', current_version: 'v2', summary: 'Addition fixed.',
+      requirements: [1, 2].map(id => ({ id, status: 'satisfied', test_ids: [], evidence })),
+      prior_findings: [{ id: finding.id, requirement_id: 1, status: 'resolved', reason: 'Now uses +.', evidence, next_step: null }],
+      findings: [], limitations: [], evidence_requests: [],
+    };
+    credentials.get(connection.key)!.reply = JSON.stringify(report);
+    const quote = await client.callTool({ name: 'estimate_claude_request', arguments: args });
+    expect(quote.structuredContent).toMatchObject({ execution: { inference_attempts: 0 } });
+    expect(quote.structuredContent).not.toHaveProperty('review');
+    const result = await client.callTool({ name: 'ask_claude', arguments: args });
+    expect(result.structuredContent).toMatchObject({
+      review: { status: 'valid', report, handoff: { findings: [{ id: finding.id, criterion_id: finding.criterion_id, status: 'resolved' }] } },
+      execution: { inference_attempts: 1 },
+    });
+    const count = providerRequests.find(r => r.key === connection.key && r.path === '/v1/messages/count_tokens')!;
+    const sent = messageRequests(connection.key)[1]!.body!;
+    expect(sent).toEqual({ ...count.body, max_tokens: model.max_tokens, stream: true });
+    const blocks = (sent.messages as ProviderMessage[])[0]!.content as TextBlock[];
+    expect(JSON.parse(blocks.at(-1)!.text).revision.prior_findings).toEqual([{ id: finding.id, requirement_id: 1, issue }]);
+    expect(JSON.stringify(sent)).not.toContain('handoff_json');
+    credentials.get(connection.key)!.reply = raw;
+    await ask(client, blind);
+    const turns = messageRequests(connection.key);
+    expect(turns).toHaveLength(3);
+    expect(turns[2]!.body).toEqual(turns[0]!.body);
+    for (const value of [finding.id, issue, report.summary]) expect(JSON.stringify(turns[2]!.body)).not.toContain(value);
+  });
+
+  it('rejects stale handoff evidence and invalid imports before counting or generating', async () => {
+    const { client, args, blind } = await handoffFixture();
+    const before = providerRequests.length;
+    const stale = file(Buffer.from('export const add = (x,y) => x*y;'), 'math.js', 'text/plain');
+    for (const name of ['ask_claude', 'estimate_claude_request']) {
+      const run = (patch: Record<string, unknown>) => client.callTool({ name, arguments: { ...args, ...patch } });
+      expect(await run({ files: [args.files[0], stale] })).toMatchObject({ isError: true, structuredContent: {
+        error: 'HANDOFF_HASH_MISMATCH', execution: { inference_attempts: 0 },
+      } });
+      expect(await run({ revision: { ...args.revision, handoff_json: '{' } })).toMatchObject({
+        isError: true, structuredContent: { error: 'HANDOFF_INVALID' },
+      });
+      expect((await run(blind)).isError).toBe(true);
+    }
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('preserves the original paid answer and omits an ambiguous handoff for duplicate requirements', async () => {
+    const connection = await linked('duplicate-criteria');
+    const client = await connect(connection.tokens.access_token);
+    const evidence = [{ kind: 'missing', attachment: null, detail: 'No measurements.' }];
+    const report = {
+      summary: 'No size supplied.', requirements: [1, 2].map(id => ({ id, status: 'unverified', evidence })),
+      findings: [], limitations: [], evidence_requests: [],
+    };
+    const raw = JSON.stringify(report);
+    credentials.get(connection.key)!.reply = raw;
+    const result = await ask(client, { ...review, requirements: ['Size is 20 mm.', 'Size is 20 mm.'], output_file: reportFile });
+    expect(result.structuredContent).toMatchObject({
+      text: raw, review: { status: 'valid', report, handoff_omitted: 'duplicate_requirements' },
+      output_file: { sha256: hash(Buffer.from(raw)) }, execution: { inference_attempts: 1 },
+    });
+    expect(result.structuredContent).not.toHaveProperty('review.handoff');
+    expect(messageRequests(connection.key)).toHaveLength(1);
   });
 
   it('sends the same neutral question for two isolated cube controls and returns only the respective reports', async () => {
@@ -1253,7 +1376,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
           { id: 1, status: 'satisfied', evidence: [{ kind: 'source', attachment: 1, detail: 'cube(20,center=true)' }] },
           { id: 2, status: offset ? 'violated' : 'satisfied', evidence },
         ],
-        findings: offset ? [{ severity: 'high', issue: 'Bore displaced.', evidence, suggested_fix: 'Set translation to zero.' }] : [],
+        findings: offset ? [{ requirement_id: 2, severity: 'high', issue: 'Bore displaced.', evidence, suggested_fix: 'Set translation to zero.' }] : [],
         limitations: ['Source inspection only.'], evidence_requests: [],
       };
       const reply = JSON.stringify(report);
@@ -1439,6 +1562,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const messages = [{ role: 'user', content: 'Review.' }, { role: 'assistant', content: 'No measurement.' }, { role: 'user', content: 'I measured 6 mm.' }];
     const next = await ask(client, { mode: 'discussion', messages, system: 'Be brief.' });
     expect(next.structuredContent).not.toHaveProperty('review');
+    expect(next.structuredContent).not.toHaveProperty('handoff');
     const body = messageRequests(connection.key)[1]!.body!;
     expect(body).toMatchObject({ messages, system: 'Be brief.' });
     expect(body).not.toHaveProperty('output_config');
@@ -1463,6 +1587,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       model: model.id, usage: { inputTokens: 12, outputTokens: 9 }, attachments: [{ file_name: 'part.scad' }],
     });
     expect(result.structuredContent).not.toHaveProperty('review.report');
+    expect(result.structuredContent).not.toHaveProperty('review.handoff');
     expect(result.structuredContent).not.toHaveProperty('output_file');
     expect(result.content).toHaveLength(1);
   });

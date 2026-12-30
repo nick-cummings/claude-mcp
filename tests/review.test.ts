@@ -9,8 +9,9 @@ const visual = { kind: 'visual_observation', attachment: 2, detail: 'An opening 
 const bounds = { kind: 'stl_summary', attachment: 3, detail: 'The outer bounds span 20 units.' };
 const missing = { kind: 'missing', attachment: null, detail: 'No printed part measurements.' };
 const row = { id: 1, status: 'satisfied', evidence: [source] };
-const finding = { severity: 'high', issue: 'Bore center is displaced.', evidence: [source], suggested_fix: 'Remove the translation.' };
+const finding = { requirement_id: 1, severity: 'high', issue: 'Bore center is displaced.', evidence: [source], suggested_fix: 'Remove the translation.' };
 const report = { summary: 'Nominal diameter matches.', requirements: [row], findings: [], limitations: [], evidence_requests: [] };
+const violation = { ...report, requirements: [{ ...row, status: 'violated' }], findings: [finding] };
 const validate = (value: unknown, count = 1) => validateReview(JSON.stringify(value), 'end_turn', count, files);
 
 describe('independent review validation', () => {
@@ -59,10 +60,6 @@ describe('independent review validation', () => {
     ['missing summary', { summary: undefined }], ['empty summary', { summary: '  ' }],
     ['unknown field', { debug: true }], ['no limitations field', { limitations: undefined }],
     ['blank limitation', { limitations: [''] }], ['no findings field', { findings: undefined }],
-    ['unknown severity', { findings: [{ ...finding, severity: 'urgent' }] }],
-    ['no suggested fix', { findings: [{ ...finding, suggested_fix: undefined }] }],
-    ['unsubstantiated finding', { findings: [{ ...finding, evidence: [missing] }] }],
-    ['invalid finding reference', { findings: [{ ...finding, evidence: [{ ...source, attachment: 2 }] }] }],
     ['empty requirements', { requirements: [] }], ['wrong id', { requirements: [{ ...row, id: 2 }] }],
     ['invalid verdict', { requirements: [{ ...row, status: 'passed' }] }],
     ['empty evidence', { requirements: [{ ...row, evidence: [] }] }],
@@ -76,6 +73,31 @@ describe('independent review validation', () => {
   it('requires exact coverage without repeated requirement IDs', () => {
     expect(validate(report, 2).status).toBe('malformed');
     expect(validate({ ...report, requirements: [row, row] }, 2).status).toBe('malformed');
+  });
+
+  it('links independent findings by requirement ID even when verdict rows are reordered', () => {
+    const value = { ...violation, requirements: [{ ...row, id: 2 }, ...violation.requirements] };
+    expect(validate(value, 2)).toEqual({ status: 'valid', report: value });
+    expect(reviewFormat.schema).toMatchObject({ properties: { findings: { items: {
+      required: expect.arrayContaining(['requirement_id']), additionalProperties: false,
+    } } } });
+  });
+
+  it.each(['satisfied', 'unverified'])('rejects a finding linked to a %s requirement', status => {
+    const value = { ...violation, requirements: [{ ...row, status }, { ...row, id: 2, status: 'violated' }] };
+    expect(validate(value, 2)).toEqual({ status: 'malformed', reason: expect.stringContaining('violated') });
+  });
+
+  it.each([
+    ['missing requirement', { requirement_id: undefined }], ['unknown requirement', { requirement_id: 2 }],
+    ['zero requirement', { requirement_id: 0 }], ['fractional requirement', { requirement_id: 1.5 }],
+    ['string requirement', { requirement_id: '1' }], ['model-assigned ID', { id: 'invented' }],
+    ['unknown severity', { severity: 'urgent' }], ['no suggested fix', { suggested_fix: undefined }],
+    ['unsubstantiated finding', { evidence: [missing] }],
+    ['invalid finding reference', { evidence: [{ ...source, attachment: 2 }] }],
+  ] as const)('rejects a finding with %s', (_, patch) => {
+    const value = { ...violation, findings: [{ ...finding, ...patch }] };
+    expect(validate(value)).toEqual({ status: 'malformed', reason: expect.any(String) });
   });
 
   it.each([
