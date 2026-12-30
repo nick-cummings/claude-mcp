@@ -30,6 +30,31 @@ ALTER TABLE relay_credentials
   ADD COLUMN IF NOT EXISTS last_revalidated_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS last_provider_error TEXT,
   ADD COLUMN IF NOT EXISTS last_provider_error_at TIMESTAMPTZ;
+
+-- Keep revision-bound diagnostics correct when an older M2 application writes
+-- to this additive schema after a rollback. Old writers replace the revision
+-- or mark the row missing without knowing about these three new columns.
+-- Installing/rerunning this migration does not rewrite existing history.
+CREATE OR REPLACE FUNCTION relay_reset_credential_diagnostics()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $relay_diagnostics$
+BEGIN
+  IF NEW.credential_version IS DISTINCT FROM OLD.credential_version
+     OR NEW.status = 'missing' THEN
+    NEW.last_revalidated_at := NULL;
+    NEW.last_provider_error := NULL;
+    NEW.last_provider_error_at := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$relay_diagnostics$;
+
+CREATE OR REPLACE TRIGGER relay_credentials_reset_diagnostics
+BEFORE UPDATE OF credential_version, status ON relay_credentials
+FOR EACH ROW
+EXECUTE FUNCTION relay_reset_credential_diagnostics();
 `;
 
 interface Row extends QueryResultRow {
