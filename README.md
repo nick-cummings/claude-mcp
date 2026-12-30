@@ -7,9 +7,8 @@ to ChatGPT. It does not save prompts, responses, projects, or model files.
 
 The production relay is available at
 [claude-mcp-plum.vercel.app/claude/mcp](https://claude-mcp-plum.vercel.app/claude/mcp)
-using OAuth. Preview and production have separate origins, databases, and keys.
-Each environment needs its own authorization. Keep an existing preview
-connection in place while testing expiry or refresh.
+using OAuth. PRs use automated tests and CI; manual verification happens in
+production after merge. Automatic Git deployments are enabled only for `main`.
 
 See the [M2.1 diagnostics and acceptance guide](docs/M2.1-DIAGNOSTICS.md)
 for timing, test isolation, and what each status field establishes.
@@ -52,7 +51,7 @@ remains flagged. Metadata and synthetic tests do not clear browser reputation.
 | Endpoint | Access | Purpose |
 | --- | --- | --- |
 | `/mcp` | Public when `PROBE_PUBLIC_MODE=true`, otherwise configured bearer token | Existing file-transfer probe; never calls Claude |
-| `/claude/mcp` | Connection OAuth bearer token | Claude status, model metadata, and text collaboration |
+| `/claude/mcp` | Connection OAuth bearer token | Claude status, model metadata, text and file-informed collaboration |
 | `/connect` | Browser-bound pending authorization | API-key enrollment and explicit connection approval |
 | `/connection` | Connection-management browser session | Masked status, validated key replacement, and deletion |
 | `/api/auth/oauth2/*` | Standard OAuth endpoints | Public-client registration, authorize, token, revoke |
@@ -68,7 +67,7 @@ inference check.
 | --- | --- | --- |
 | `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
 | `list_claude_models` | No arguments | Available model IDs and limits; no generated answer |
-| `ask_claude` | `model`, `messages`; optional `system`, `max_output_tokens` | Visible answer, model, stop reason, token usage |
+| `ask_claude` | `model`, `messages`; optional `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, model, stop reason, usage, attachment receipts, and explicitly requested UTF-8 response file |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -89,10 +88,21 @@ the model's published maximum, or asks for a budget if none is published. It doe
 not silently substitute a model or impose an additional output cap. Only visible
 answer text is returned; hidden thinking and signatures are not exposed.
 
-File-attached reviews, illustrations, and CAD generation remain future work.
-Generating or editing STL/STEP/CAD must be explicitly requested; a review alone
-will not trigger a model rebuild. The existing M0 file-transfer tests establish a
-transport capability, not a Claude CAD tool. See the [roadmap](docs/IMPLEMENTATION.md).
+M3 accepts multiple UTF-8 source/text files and PNG, JPEG, GIF or WebP images.
+Binary STL inputs receive a deterministic triangle-count/bounds summary for
+Claude; this is explicitly marked as a summary, not full mesh interpretation.
+Each receipt reports the filename, byte count, SHA-256 and interpretation used.
+Re-send files needed for follow-up turns; the relay retains no attachment cache.
+
+Set `output_file: { "file_name": "review.md", "mime_type": "text/markdown" }`
+only when a file is wanted. It returns the exact visible answer as a self-contained
+MCP text resource with byte/hash metadata. It is not a hosted download URL and
+does not execute or validate generated source. The caller can save those returned
+bytes locally. Truncated answers are explicitly marked incomplete.
+
+Illustration rendering, CAD execution and validated STL/STEP generation remain
+later work. A review alone never triggers a model rebuild or replacement.
+See the [M3 attachment contract](docs/M3-ATTACHMENTS.md) and [roadmap](docs/IMPLEMENTATION.md).
 
 ## Stored state and key lifecycle
 
@@ -149,7 +159,7 @@ npm run dev
 
 `db:migrate` and `dev` load `.env`. The build compiles code, writes probe fixtures,
 and runs additive relay migrations **only when relay configuration is supplied**.
-This preserves the existing configured Vercel preview build workflow. Build
+This runs the production migration during an authorized deployment. Build
 secrets therefore need database DDL permission. Do not point a test build at an
 unintended database. Migrations never modify/delete legacy M1 tables.
 
@@ -184,11 +194,14 @@ Claude credits. The browser suite exercises actual top-level redirects, key-only
 enrollment, failed replacement, deletion, and OAuth code exchange. Protocol tests
 cover PKCE, replay, client/resource isolation, refresh rotation, and revocation.
 The [M2.1 guide](docs/M2.1-DIAGNOSTICS.md) separates simulated clocks and provider responses from real client checks.
+PRs do not deploy or require manual checks. After merging, verify the production
+commit and build, then run one small native smoke using the existing connection.
 
 ## Documentation
 
 - [M2 implementation plan](docs/M2-CONNECTION-RELAY.md)
 - [M2 verification and native test steps](docs/M2-VERIFICATION.md)
+- [M3 source/image attachments and file return](docs/M3-ATTACHMENTS.md)
 - [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

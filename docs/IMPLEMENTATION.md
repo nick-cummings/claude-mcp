@@ -6,16 +6,19 @@ Keep conversations and project state with the caller.
 
 ## Release sequence
 
-Ship each phase separately. Run the full automated gate and build, verify the
-configured preview, record any required manual results, and check production
-after merge before implementing the next phase. Keep the unconfigured file
+Ship each phase separately. PR gates are automated type checks, unit/integration/
+browser tests with synthetic providers and disposable databases, and CI. Do not
+deploy PRs or require manual preview acceptance. After an authorized merge,
+verify the production deployment and run a small production smoke test before
+implementing the next phase. `vercel.json` enables automatic deployments only
+for `main`. Keep the unconfigured file
 probe working throughout. Historical M0 and M1 reports are evidence, not setup
 instructions.
 
 | Phase | Scope | Acceptance example |
 | --- | --- | --- |
 | M2.1 | Connection diagnostics and live longevity and lifecycle checks | Observe refresh on the same grant and a separate stale-key check. Use disposable connections for mutation tests. |
-| M3 | Source and image attachments, multi-file input, basic file return | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
+| M3 | [Source/image attachments, multi-file input, basic file return](M3-ATTACHMENTS.md) | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
 | M4 | Collaboration modes and structured results | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
 | M5 | Caller-provided context, caching, cost estimates, model capabilities | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
 | M6 | Structured requests for missing evidence | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
@@ -35,7 +38,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/auth/` | OAuth metadata, registration, PKCE, connection-bound codes/tokens, refresh, revocation, browser capability sessions |
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
-| `src/claude/` | Model metadata and explicit text-history requests; visible responses only |
+| `src/claude/` | Model metadata, explicit text history, request-scoped source/image attachments and visible response files |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -62,15 +65,15 @@ not assume a ChatGPT disconnect callback exists.
 | --- | --- | --- |
 | `get_connection_status` | `{}` | Masked status, renewal and validation diagnostics, relay version, capabilities, and settings URL. No provider call |
 | `list_claude_models` | `{}` | Available models/limits through the connected key |
-| `ask_claude` | `model`, `messages`, optional `system`, `max_output_tokens` | One requested reply with visible text and usage |
+| `ask_claude` | `model`, `messages`, optional `system`, `max_output_tokens`, `files`, `output_file` | One requested reply with visible text, usage, file interpretation receipts, and an explicitly requested embedded UTF-8 response file |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
 output budgets are explicit; no silent model substitution or added token cap.
 
-## Next capability: file-informed independent review
+## M3: file-informed independent review
 
-Build on the measured M0 transport rather than inventing a durable artifact store.
+M3 builds on the measured M0 transport without a durable artifact store.
 The request should carry requirements, CAD/source files, model files, and rendered
 views through supported download references. Inspect only supplied inputs, and
 return prioritized findings with references to measurements/views. Distinguish
@@ -106,10 +109,11 @@ window or deployment expiry. Key validation checks freshness, not connection age
 ## Acceptance order
 
 1. Synthetic unit, PostgreSQL, full HTTP, and actual Chromium tests.
-2. Hosted CI and preview metadata; preserve the production probe.
-3. Native ChatGPT OAuth on a browser-safe host, then status/model metadata.
-4. An explicitly requested, small live Claude reply using the user's key.
-5. Separate file-review and CAD tests when those capabilities exist.
+2. Hosted CI; preserve the production probe. No PR deployments or manual PR tests.
+3. After authorized merge, verify production commit/tree and build/migration outcome.
+4. Use the existing Production connection for a small status/model/text or file smoke
+   appropriate to the change. No reconnect or key mutation for ordinary release checks.
+5. CAD execution/generation acceptance belongs to its later implementation phase.
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact
