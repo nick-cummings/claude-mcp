@@ -273,7 +273,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     expect((await client.listTools()).tools.map(tool => tool.name)).toEqual([
       'get_connection_status', 'list_claude_models', 'estimate_claude_request', 'ask_claude',
-      'generate_cad', 'inspect_cad', 'check_cad_clearance', 'check_cad_motion', 'check_cad_assembly',
+      'generate_cad', 'inspect_cad', 'check_cad_clearance', 'check_cad_motion', 'check_cad_assembly', 'check_cad_print',
     ]);
     expect(await client.callTool({ name: 'get_connection_status', arguments: {} })).toMatchObject({ structuredContent: { connected: true, credential: { status: 'ready' } } });
     expect(await client.callTool({ name: 'list_claude_models', arguments: {} })).toMatchObject({ structuredContent: { models: [{ id: model.id, maxTokens: model.max_tokens }] } });
@@ -295,18 +295,19 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
     const client = await connectMcp(connection.tokens.access_token);
     const before = provider.requests.length;
     const status = await readStatus(client);
-    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M17', version: '0.17.0', claude_configured: true });
+    expect(await (await fetch(`${origin}/healthz`)).json()).toMatchObject({ phase: 'M18', version: '0.18.0', claude_configured: true });
     expect(await readStatus(client)).toEqual(status);
     expect(status).toMatchObject({
       connected: true, relay: {
-        version: '0.17.0',
+        version: '0.18.0',
         cad: { ready: true, cube_check: { triangle_count: 12, volume_mm3: 8000 },
           clearance: { ready: true, provider_calls: 0, sample: { gap_mm: 2, collision: true } },
-          motion: { ready: true, provider_calls: 0 }, assembly: { ready: true, provider_calls: 0 } },
+          motion: { ready: true, provider_calls: 0 }, assembly: { ready: true, provider_calls: 0 },
+          print: { ready: true, provider_calls: 0 } },
         capabilities: expect.arrayContaining(['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens',
           'source_attachments', 'image_attachments', 'multi_file', 'text_file_return', 'independent_review',
           'evidence_requests', 'revision_review', 'execution_receipts', 'openscad_generation', 'validated_binary_stl',
-          'targeted_revision', 'cad_clearance', 'cad_motion', 'cad_assembly']),
+          'targeted_revision', 'cad_clearance', 'cad_motion', 'cad_assembly', 'cad_print']),
         tool_requirements: {
           cad_clearance: { tool: 'check_cad_clearance', units: ['mm'],
             arguments: ['files', 'parts', 'frame', 'units', 'required_gap_mm', 'poses'],
@@ -317,6 +318,11 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('connection-only OAuth an
           cad_assembly: { tool: 'check_cad_assembly', units: ['mm'], rule_kinds: ['clearance', 'allow_touch'],
             arguments: expect.arrayContaining(['files', 'parts', 'frame', 'units', 'required_gap_mm', 'transforms', 'motion', 'rules']),
             transform_fields: ['part', 'pivot', 'axis', 'angle_degrees', 'position'] },
+          cad_print: { tool: 'check_cad_print', units: ['mm'],
+            arguments: expect.arrayContaining(['files', 'parts', 'frame', 'units', 'required_gap_mm', 'transforms',
+              'motion', 'rules', 'profile', 'wall_probes']),
+            profile_fields: expect.arrayContaining(['printer', 'material', 'build_volume_mm', 'surface_tolerance_mm',
+              'min_gap_mm', 'min_wall_mm', 'max_overhang_degrees', 'min_bed_contact_mm2']) },
           targeted_revision: {
             tool: 'generate_cad', argument: 'targeted_revision',
             fields: ['handoff_json', 'finding_ids', 'protected_dimensions'],

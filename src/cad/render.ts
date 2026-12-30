@@ -10,6 +10,8 @@ export const MAX_MESH_BYTES = Math.floor(MAX_MCP_RESPONSE_BYTES / 4) * 3;
 export const RENDER_MS = 30_000;
 
 const reasons = {
+  CAD_PRINT_INVALID: 'Check the profile limits and part names. Probes require a wall minimum. Motion and assembly gap requirements need at least two parts.',
+  CAD_PRINT_UNAVAILABLE: 'The local print checker did not pass its readiness check.',
   CAD_ASSEMBLY_INVALID: 'Match files to unique part names. Use one transform per named part and one rule per distinct pair. Endpoint rules require the moving part.',
   CAD_ASSEMBLY_UNAVAILABLE: 'The local assembly checker did not pass its readiness check.',
   CAD_ALIGNMENT_INVALID: 'Use unique part and pose names. Refer to each named part at most once per pose.',

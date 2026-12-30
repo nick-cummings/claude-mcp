@@ -34,6 +34,7 @@ instructions.
 | M15 | [Check clearance between two parts](M15-CLEARANCE.md) | Measure the gap at a clear hinge pose, locate a collision at another angle and leave a missing transform unverified. |
 | M16 | [Verify continuous rigid motion](M16-MOTION.md) | Certify a clear hinge sweep, detect an obstruction between clear poses and retain uncertainty at ambiguous contact. |
 | M17 | [Check an assembly and its stops](M17-ASSEMBLY.md) | Permit a stop at the end of a slide, detect a tight guide mid-travel and include the fixed pair. |
+| M18 | [Check print profiles and assembly tolerances](M18-PRINT.md) | Catch an undersized wall, flag an overhang and show a nominally clear assembly losing its required gap. |
 
 ## Current architecture
 
@@ -82,6 +83,7 @@ not assume a ChatGPT disconnect callback exists.
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 | `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
+| `check_cad_print` | One or more STL `files`, named `parts`, `units`, printer and material `profile`, optional `wall_probes` and assembly inputs | Individual print checks and assembly gaps with tolerance allowances. No provider call |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -149,6 +151,11 @@ A supporting plane can establish nonpenetration even at a zero gap.
 Missing evidence affects the relevant pairs. The report preserves
 all demonstrated violations.
 
+[M18](M18-PRINT.md) measures each part in its original print orientation.
+The caller supplies limits for a printer and material. The assembly checker
+then uses the same surface allowance for each side of an ordinary gap.
+An allowed nominal stop can remain unverified under that allowance.
+
 ## Long-running requests
 
 [M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
@@ -169,8 +176,8 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M17, run the [assembly checks](M17-ASSEMBLY.md#release-check).
-   Verify all mesh hashes, pair coverage, rule evidence and zero inference
+5. For M18, run the [print checks](M18-PRINT.md#release-check).
+   Verify mesh hashes, print measurements, gap evidence and zero inference
    attempts in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful

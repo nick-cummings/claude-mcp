@@ -1,5 +1,6 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
+import { assessPrint, withTolerance } from './print.js';
 import { assessPair } from './assembly.js';
 import { measureMotion } from './motion.js';
 import { measureClearance } from './clearance.js';
@@ -153,12 +154,34 @@ export function readyAssembly() {
   });
 }
 
+async function probePrint() {
+  const cube = prepareSolid(getFixture('cube.stl')!.data);
+  const step = async () => {};
+  const profile = { printer: 'Fixture', material: 'Test', build_volume_mm: [30,30,30], surface_tolerance_mm: 0.1,
+    min_wall_mm: 19.9, min_bed_contact_mm2: 399, max_overhang_degrees: 45 };
+  const measured = await assessPrint(cube, profile, [{ axis: 'x', at_mm: [10,10] }], step, () => {});
+  const wall = measured.walls.probes[0];
+  if (measured.build.result !== 'pass' || measured.bed_contact?.area_mm2 !== 400 || measured.overhang?.result !== 'pass' ||
+      wall?.measured_mm !== 20 || wall.result !== 'fail' || measured.result !== 'fail' ||
+      withTolerance(1.9, 0.1) <= 2) throw new Error('Unexpected print profile result');
+  return { bed_area_mm2: measured.bed_contact.area_mm2, chord_mm: wall.measured_mm, tolerance_risk: true };
+}
+
+let printProbe: Promise<Awaited<ReturnType<typeof probePrint>> | null> | undefined;
+export function readyPrint() {
+  return printProbe ??= probePrint().catch(() => {
+    printProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice, bore, clearance, motion, assembly] = await Promise.all([
-    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(),
+  const [check, sample, slice, bore, clearance, motion, assembly, print] = await Promise.all([
+    readyWorker(), readyPreview(), readySection(), readyBore(), readyClearance(), readyMotion(), readyAssembly(), readyPrint(),
   ]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    print: { ready: Boolean(print), sample: print, timeout_ms: RENDER_MS, provider_calls: 0 },
     assembly: { ready: Boolean(assembly), sample: assembly, timeout_ms: RENDER_MS, provider_calls: 0 },
     motion: { ready: Boolean(motion), sample: motion, timeout_ms: RENDER_MS, provider_calls: 0 },
     clearance: { ready: Boolean(clearance), sample: clearance, timeout_ms: RENDER_MS, provider_calls: 0 },

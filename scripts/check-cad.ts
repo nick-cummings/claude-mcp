@@ -1,4 +1,4 @@
-import { readyAssembly, readyMotion, readyClearance, readyBore, readyPreview, readySection, readyWorker } from '../src/cad/readiness.js';
+import { readyPrint, readyAssembly, readyMotion, readyClearance, readyBore, readyPreview, readySection, readyWorker } from '../src/cad/readiness.js';
 
 if (!await readyWorker()) throw new Error('The isolated OpenSCAD worker failed its build check.');
 console.log('OpenSCAD worker build check passed (12 triangles, 8000 mm3).');
@@ -18,3 +18,5 @@ if (!await readyMotion()) throw new Error('The CAD motion checker failed its bui
 console.log('CAD motion build check passed (clear rotation and interior collision).');
 if (!await readyAssembly()) throw new Error('The CAD assembly checker failed its build check.');
 console.log('CAD assembly build check passed (allowed stop, tight guide and clear fixed pair).');
+if (!await readyPrint()) throw new Error('The CAD print checker failed its build check.');
+console.log('CAD print build check passed (bed contact, thickness and tolerance risk).');
