@@ -74,6 +74,7 @@ inference check.
 | `check_cad_clearance` | Two binary STL `files`, named `parts`, `poses`, optional `units`, `frame`, `required_gap_mm` | Minimum gap or intersection at each supplied pose, locations in the shared frame and part hashes. No provider call |
 | `check_cad_motion` | Two binary STL `files`, named `parts`, starting `transforms`, one `motion`, `units`, `frame`, optional `required_gap_mm` | Continuous clearance for a signed rotation or straight slide. Reports a conservative bound, a measured violation or incomplete coverage. No provider call |
 | `check_cad_assembly` | Two or more STL `files`, named `parts`, `transforms`, `frame`, `units`, optional `motion`, `required_gap_mm` and `rules` | All pair results, including stationary pairs, explicit clearance overrides and scoped touch permissions. No provider call |
+| `check_cad_print` | One or more STL `files`, named `parts`, `units`, printer and material `profile`, optional `wall_probes` and assembly inputs | Individual print checks and assembly gaps with tolerance allowances. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -271,6 +272,20 @@ can prove that the parts cannot penetrate each other. Overlap still
 fails when demonstrated, and ambiguous contact remains unverified.
 An assembly passes only if every pair passes.
 
+## Check a print profile
+
+Use [`check_cad_print`](docs/M18-PRINT.md) with the usable build volume
+and surface tolerance for your printer and material. You can also specify
+a minimum bed contact area, a maximum overhang angle, minimum wall thickness
+at selected lines, and minimum clearance between parts. Each STL uses its
+original print orientation. Placement and motion apply only to the assembly.
+
+For example, a 0.20 mm gap leaves 0.10 mm if each opposing surface can
+move inward by 0.05 mm. That fails a 0.15 mm residual clearance requirement.
+Check the reported measurements and unknowns before changing the design.
+A pass covers only the supplied limits and probes. The tool does not run
+a slicer, infer printer settings or predict a successful physical print.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -383,6 +398,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M15 clearance between two parts at specified poses](docs/M15-CLEARANCE.md)
 - [M16 continuous hinge and slide checks](docs/M16-MOTION.md)
 - [M17 assembly clearance and intentional contact](docs/M17-ASSEMBLY.md)
+- [M18 print profiles and assembly tolerances](docs/M18-PRINT.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

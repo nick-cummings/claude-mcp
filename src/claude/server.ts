@@ -18,6 +18,8 @@ import { cadStatus } from '../cad/readiness.js';
 import { bounded, RelayOutputError, result } from './results.js';
 import { generateCad, generationSchema, previewPolicies } from './generation.js';
 import { targetedRevisionSchema } from './targeted.js';
+import { printProfileSchema } from '../cad/print.js';
+import { checkCadPrint, printSchema } from './print.js';
 import { assemblySchema, checkCadAssembly, contactTimes, ruleSchema } from './assembly.js';
 import { checkCadClearance, clearanceSchema, checkCadMotion, motionSchema, transformSchema } from './clearance.js';
 import { inspectCad, inspectionFormats, inspectionSchema, inspectionUnits } from './inspection.js';
@@ -89,6 +91,7 @@ export function createClaudeServer(options: {
       'Report incomplete output or failed delivery. Never link a claude-output: URI.',
       'Check execution.inference on a failure. An unknown outcome may incur charges. Never automatically repeat an inference after a timeout, cancellation or lost response.',
       'For an authorized existing model use inspect_cad without inference. Only select openscad for explicitly requested compilation of self-contained SCAD. Never send inspection evidence to Claude automatically.',
+      'Check relay.tool_requirements.cad_print before check_cad_print. Use declared printer and material limits, not guessed presets. Original STL orientation is for printing, transforms are for assembly. Report all failures and unknowns. A probe is local and a profile pass cannot guarantee a physical print.',
       'Check relay.tool_requirements.cad_assembly before check_cad_assembly. Use explicit part placements. Apply allow_touch only to a caller-designated pair and time. Report every failing or unresolved pair. No rule authorizes penetration.',
       'Check relay.tool_requirements.cad_motion before check_cad_motion. Require aligned STL parts and explicit starting transforms. Report coverage, conservative bound or witnessed violation. A partial or unresolved check cannot certify motion.',
       'Check relay.tool_requirements.cad_clearance before check_cad_clearance. Use two authorized binary STLs, a shared mm frame and explicit named transforms. Report each sampled pose, witness, gap and uncertainty. Never infer a continuous sweep, a missing transform or physical fit.',
@@ -158,6 +161,9 @@ export function createClaudeServer(options: {
             fields: Object.keys(targetedRevisionSchema.shape), dimensions: dimensionNames },
           review_handoff: { tools: ['ask_claude', 'estimate_claude_request'], schema_version: 1,
             revision_fields: ['handoff_json', 'declined_request_ids'] },
+          cad_print: { tool: 'check_cad_print', arguments: Object.keys(printSchema.shape),
+            units: printSchema.shape.units.unwrap().options, profile_fields: Object.keys(printProfileSchema.shape),
+            probe_fields: Object.keys(printSchema.shape.wall_probes.unwrap().element.shape) },
           cad_assembly: { tool: 'check_cad_assembly', arguments: Object.keys(assemblySchema.shape),
             units: assemblySchema.shape.units.unwrap().options, transform_fields: Object.keys(transformSchema.shape),
             rule_kinds: ruleSchema.options.map(o => o.shape.kind.value), contact_times: contactTimes },
@@ -175,6 +181,7 @@ export function createClaudeServer(options: {
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
         capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'review_handoff', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
+          ...(cad.print.ready ? ['cad_print'] : []),
           ...(cad.assembly.ready ? ['cad_assembly'] : []),
           ...(cad.motion.ready ? ['cad_motion'] : []),
           ...(cad.clearance.ready ? ['cad_clearance'] : []),
@@ -376,6 +383,15 @@ export function createClaudeServer(options: {
     annotations: { ...readonly, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => execute(extra, call => checkCadAssembly(args, {
+    publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
+  }, call), 'cad'));
+  server.registerTool('check_cad_print', {
+    title: 'Check CAD geometry against a print profile',
+    description: 'Compare authorized binary STLs with supplied printer and material limits. Check individual build dimensions, bed contact, downward face angles and requested local wall thicknesses. For assemblies check every pair with two surface allowances. Original file axes are the print orientation. No slicing, physical fit guarantee, source execution or Claude call.',
+    inputSchema: printSchema,
+    annotations: { ...readonly, openWorldHint: true },
+    _meta: fileMeta,
+  }, (args, extra) => execute(extra, call => checkCadPrint(args, {
     publicOrigin: options.origin, ...(options.downloader ? { downloader: options.downloader } : {}),
   }, call), 'cad'));
   return server;

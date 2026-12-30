@@ -1,3 +1,4 @@
+import { exact } from './exact.js';
 import type { Motion } from './motion.js';
 import type { Solid, Transform } from './solid.js';
 
@@ -5,18 +6,6 @@ export type ContactTime = 'start' | 'end' | 'throughout';
 type Part = { solid: Solid; pose: Transform };
 type Axis = 0 | 1 | 2;
 const axes = [0, 1, 2] as const;
-
-// Compare sums of the supplied binary coordinates without rounding a
-// shallow overlap into contact. Every finite double is an integer times
-// 2^-1074. Only the six box extrema, pivots and offsets need this conversion.
-function exact(value: number) {
-  const bits = new DataView(new ArrayBuffer(8));
-  bits.setFloat64(0, Math.abs(value));
-  const exponent = (bits.getUint32(0) >>> 20) & 0x7ff;
-  const fraction = bits.getBigUint64(0) & ((1n << 52n) - 1n);
-  const units = exponent ? ((1n << 52n) | fraction) << BigInt(exponent - 1) : fraction;
-  return value < 0 ? -units : units;
-}
 
 function axial(p: Transform) {
   return axes.find(i => p.axis[i] !== 0 && axes.every(j => j === i || p.axis[j] === 0));

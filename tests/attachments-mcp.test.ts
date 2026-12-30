@@ -215,8 +215,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const instructions = client.getInstructions()?.slice(0, 512);
     expect(instructions).toMatch(/output_file.*SHA-256.*Library.*download link/i);
     expect(tools.map(tool => tool.name).sort()).toEqual([
-      'ask_claude', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'estimate_claude_request',
-      'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models',
+      'ask_claude', 'check_cad_assembly', 'check_cad_clearance', 'check_cad_motion', 'check_cad_print',
+      'estimate_claude_request', 'generate_cad', 'get_connection_status', 'inspect_cad', 'list_claude_models',
     ]);
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
@@ -280,9 +280,25 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       } },
       rules: { type: 'array' }, required_gap_mm: { type: 'number', minimum: 0 },
     });
+    const print = tools.find(t => t.name === 'check_cad_print')!;
+    expect(print._meta).toEqual(assembly._meta);
+    expect(print.annotations).toEqual(assembly.annotations);
+    expect(print.inputSchema.required?.slice().sort()).toEqual(['files', 'parts', 'profile']);
+    expect(print.inputSchema.properties).toMatchObject({
+      files: { type: 'array', minItems: 1 }, parts: { type: 'array', minItems: 1 },
+      profile: { type: 'object', additionalProperties: false,
+        required: expect.arrayContaining(['printer', 'material', 'build_volume_mm', 'surface_tolerance_mm']),
+        properties: { build_volume_mm: { type: 'array' }, surface_tolerance_mm: { type: 'number', minimum: 0 } } },
+      wall_probes: { type: 'array', items: {
+        required: expect.arrayContaining(['part', 'axis', 'at_mm']),
+        properties: { axis: { enum: ['x', 'y', 'z'] }, at_mm: { type: 'array' } },
+      } },
+    });
+    const profile = print.inputSchema.properties!.profile as { properties: Record<string, unknown> };
     expect(status.structuredContent).toMatchObject({ relay: { tool_requirements: {
       cad_motion: { tool: motion.name, arguments: Object.keys(motion.inputSchema.properties!) },
       cad_assembly: { tool: assembly.name, arguments: Object.keys(assembly.inputSchema.properties!) },
+      cad_print: { tool: print.name, arguments: Object.keys(print.inputSchema.properties!), profile_fields: Object.keys(profile.properties) },
     } } });
     expect(inspection._meta).toEqual(tool._meta);
     expect(inspection.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
@@ -590,6 +606,92 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(legacy.structuredContent).toMatchObject({ status: 'checked', result: 'pass' });
     } finally { probe.mockRestore(); }
     const stale = await run({ parts: args.parts.map(p => p.name === 'guide' ? { ...p, sha256: '0'.repeat(64) } : p) });
+    expect(stale).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
+    } });
+    expect(JSON.stringify(stale)).not.toMatch(/signed-url-canary|file-canary|claude-output:/);
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  function printFixture() {
+    const { files, parts, units, frame, transforms, required_gap_mm } = motionFixture();
+    const printer = 'Synthetic printer ' + randomUUID();
+    canaries.add(printer);
+    const profile = { printer, material: 'PLA', build_volume_mm: [30, 30, 30], surface_tolerance_mm: 0.1 };
+    return { files, parts, units, frame, transforms, required_gap_mm, profile };
+  }
+
+  it('checks a single pinned STL in its print orientation and applies two surface tolerances to an assembly gap', async () => {
+    const a = await linked('print');
+    const client = await connect(a.tokens.access_token);
+    const args = printFixture();
+    const before = providerRequests.length;
+    const run = async (request: Pick<typeof args, 'files' | 'parts' | 'profile'> & Record<string, unknown>) => {
+      const start = downloads.length;
+      const reply = await client.callTool({ name: 'check_cad_print', arguments: request });
+      expect(reply.isError).not.toBe(true);
+      expect(reply.structuredContent).toMatchObject({
+        status: 'checked', profile: request.profile, execution: { inference_attempts: 0, inference: 'not_sent' },
+        parts: request.parts.map(part => ({ ...part, bytes: 684, triangle_count: 12 })),
+      });
+      expect(reply.content).toMatchObject([{ type: 'text' }]);
+      expect(JSON.parse((reply.content as Array<{ text: string }>)[0]!.text)).toEqual(reply.structuredContent);
+      expect(JSON.stringify(reply)).not.toMatch(/signed-url-canary|file-canary|claude-output:|https?:\/\//);
+      expect(downloads.slice(start).map(d => d.url).sort()).toEqual(request.files.map(f => f.download_url).sort());
+      return reply.structuredContent;
+    };
+    const single = {
+      files: args.files.slice(0, 1), parts: args.parts.slice(0, 1),
+      profile: { ...args.profile, min_wall_mm: 1, max_overhang_degrees: 45, min_bed_contact_mm2: 300 },
+      wall_probes: [{ part: 'body', axis: 'z', at_mm: [5, 7] }],
+    };
+    expect(await run({ ...single, units: 'mm' })).toMatchObject({
+      result: 'pass', print_checks: [{ part: 'body', result: 'pass' }], pairs: [],
+    });
+    const narrow = { ...single.profile, build_volume_mm: [19, 30, 30] };
+    expect(await run({ ...single, units: 'mm', profile: narrow })).toMatchObject({
+      result: 'fail', print_checks: [{ part: 'body', result: 'fail' }], pairs: [],
+    });
+    expect(await run(single)).toMatchObject({
+      result: 'unverified', print_checks: [{ part: 'body', result: 'unverified' }], pairs: [],
+    });
+    // Each 20 mm cube fits separately on a 30 mm bed. The assembled span is 42 mm.
+    for (const [surface_tolerance_mm, required, result] of [[0, 1.9, 'pass'], [0.1, 2.1, 'fail']] as const) {
+      const profile = { ...args.profile, min_gap_mm: 1.9, surface_tolerance_mm };
+      expect(await run({ ...args, profile })).toMatchObject({
+        result, print_checks: [{ part: 'body', result: 'pass' }, { part: 'lid', result: 'pass' }],
+        pairs: [{ parts: ['body', 'lid'], result, required_gap_mm: expect.closeTo(required, 9) }],
+      });
+    }
+    expect(providerRequests).toHaveLength(before);
+  });
+
+  it('rejects unauthorized, invalid, unavailable and stale print checks without provider calls', async () => {
+    const a = await linked('print-invalid');
+    const client = await connect(a.tokens.access_token);
+    const args = printFixture();
+    const before = providerRequests.length, start = downloads.length;
+    const name = 'check_cad_print';
+    const unauthorized = await localFetch(origin + '/claude/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    expect(unauthorized.status).toBe(401);
+    const run = (extra: Record<string, unknown>) => client.callTool({ name, arguments: { ...args, ...extra } });
+    for (const invalid of [
+      { files: [] }, { profile: {} }, { model: model.id }, { profile: { ...args.profile, surface_tolerance_mm: -1 } },
+      { profile: { ...args.profile, build_volume_mm: [30, 30] } }, { profile: { ...args.profile, material: '' } },
+      { wall_probes: [{ part: 'body', axis: 'z', at_mm: [5] }] },
+      { wall_probes: [{ part: 'unknown', axis: 'x', at_mm: [5, 7] }] },
+    ]) expect((await run(invalid)).isError).toBe(true);
+    const probe = vi.spyOn(readiness, 'readyPrint').mockResolvedValue(null);
+    try {
+      expect(await run({})).toMatchObject({ isError: true, structuredContent: { error: 'CAD_PRINT_UNAVAILABLE' } });
+      expect(downloads).toHaveLength(start);
+      const legacy = await client.callTool({ name: 'check_cad_assembly', arguments: assemblyFixture() });
+      expect(legacy.structuredContent).toMatchObject({ status: 'checked', result: 'pass' });
+    } finally { probe.mockRestore(); }
+    const stale = await run({ files: [...args.files].reverse() });
     expect(stale).toMatchObject({ isError: true, structuredContent: {
       error: 'CAD_HASH_MISMATCH', execution: { inference_attempts: 0 },
     } });
