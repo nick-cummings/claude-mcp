@@ -23,7 +23,7 @@ export type AttachmentReceipt = {
   limitation?: string;
   geometry?: GeometrySummary;
 };
-export type AttachmentOptions = { publicOrigin?: string; downloader?: Downloader };
+export type AttachmentOptions = { publicOrigin?: string; downloader?: Downloader; signal?: AbortSignal };
 
 // First-party Messages limits, checked against the official vision guide.
 // https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
@@ -274,16 +274,19 @@ export async function prepareAttachments(files: FileReference[], options: Attach
   const blocks: AttachmentBlock[] = [], receipts: AttachmentReceipt[] = [];
   let remaining = MAX_BATCH_BYTES;
   for (const [index, file] of parsed.data.entries()) {
+    options.signal?.throwIfAborted();
     let bytes: Buffer;
     try {
       validateDownloadUrl(file.download_url, options.publicOrigin);
       bytes = await (options.downloader ?? downloadFile)(file.download_url, {
+        ...(options.signal ? { signal: options.signal } : {}),
         ...(options.publicOrigin ? { publicOrigin: options.publicOrigin } : {}), maxBytes: Math.min(MAX_FILE_BYTES, remaining),
       });
     } catch (error) {
       const code = error instanceof ProbeError && Object.hasOwn(messages, error.code) ? error.code as AttachmentErrorCode : 'DOWNLOAD_FAILED';
       throw new AttachmentError(code);
     }
+    options.signal?.throwIfAborted();
     if (!Buffer.isBuffer(bytes)) throw new AttachmentError('DOWNLOAD_FAILED');
     if (bytes.length > MAX_FILE_BYTES || bytes.length > remaining) throw new AttachmentError('FILE_TOO_LARGE');
     remaining -= bytes.length;

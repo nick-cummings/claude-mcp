@@ -25,7 +25,7 @@ instructions.
 | M6 | [Structured requests for missing evidence](M6-EVIDENCE.md) | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
 | M7 | [Revision review and disagreement resolution](M7-REVISIONS.md) | Track resolved, disputed and new findings against known versions and independent tests. |
 | M8 | [Requested artifact generation and validation](M8-CAD.md) | Return editable source and validated exports without altering originals. |
-| M9 | Reliability for long jobs and operational hardening | Measure real timeouts, cancellation and retry behavior before deciding on job infrastructure. |
+| M9 | [Reliability for long jobs and operational hardening](M9-RELIABILITY.md) | Measure timeouts, propagate cancellation, and avoid repeat inference on transient failures. |
 
 ## Current architecture
 
@@ -95,8 +95,13 @@ documented lifecycle before this feature ships.
 revise operation. It returns new editable source and only the requested
 validated export. The worker uses transient memory with a fixed lifetime.
 The service has no general command tool, project history, automatic repair
-loop, background queue or second CAD engine. Measure live timeouts and
-cancellation behavior before deciding on M9 infrastructure.
+loop, background queue or second CAD engine.
+
+## Long-running requests
+
+[M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
+one inference attempt per call and timing receipts. Separate job storage
+remains deferred pending evidence of client or hosting limits in normal use.
 
 ## Later maintenance
 
@@ -112,7 +117,7 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M8, verify the deployed worker and run the [native generation and delivery check](M8-CAD.md#delivery-and-acceptance).
+5. For M9, check [execution receipts and recovery](M9-RELIABILITY.md#evidence-and-release-check). For M8, verify the deployed worker and run the [native generation and delivery check](M8-CAD.md#delivery-and-acceptance).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

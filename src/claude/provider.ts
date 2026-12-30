@@ -3,6 +3,7 @@ import type { ModelInfo } from '@anthropic-ai/sdk/resources/models';
 import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources/messages';
 import { normalizeCredential, type CredentialCandidate, type CredentialVault } from '../credentials/index.js';
 import { ProviderError } from './errors.js';
+import type { Execution } from './execution.js';
 import { reviewFormat, reviewSystem, revisionFormat } from './review.js';
 import { revisionInstructions } from './revision.js';
 import { cacheMinimum, estimateCost, type Cache as CachePolicy, type Usage } from './pricing.js';
@@ -29,6 +30,7 @@ function safeError(error: unknown, phase: 'metadata' | 'model' | 'message'): Pro
   // workspace/billing errors. It is never copied into messages or error causes.
   const diagnostic = typeof details.message === 'string' ? details.message : '';
   const status = typeof source.status === 'number' ? source.status : undefined;
+  if (error instanceof Anthropic.APIConnectionTimeoutError || status === 408 || status === 504) return new ProviderError('CLAUDE_TIMEOUT');
   if (status === 401) return new ProviderError('CLAUDE_KEY_INVALID');
   if (status === 413) return new ProviderError('CLAUDE_REQUEST_TOO_LARGE');
   if (status === 402 || /spend_limit|spending_limit|credit_balance|spend_cap/u.test(code)
@@ -53,7 +55,7 @@ function safeError(error: unknown, phase: 'metadata' | 'model' | 'message'): Pro
 
 export type ProviderTransport = { fetch?: typeof globalThis.fetch };
 
-function createClient(credential: CredentialCandidate, transport: ProviderTransport): Anthropic {
+function createClient(credential: CredentialCandidate, transport: ProviderTransport, call?: Execution): Anthropic {
   const fetchImpl = transport.fetch ?? globalThis.fetch;
   return new Anthropic({
     apiKey: credential.apiKey,
@@ -74,6 +76,8 @@ function createClient(credential: CredentialCandidate, transport: ProviderTransp
       if (credential.workspaceId) headers.set('anthropic-workspace-id', credential.workspaceId);
       else headers.delete('anthropic-workspace-id');
       // Never forward an API key through a redirected provider request.
+      call?.check();
+      if (new URL(requestUrl).pathname === '/v1/messages') call?.dispatch();
       return fetchImpl(input, { ...init, headers, redirect: 'error' });
     },
   });
@@ -106,7 +110,6 @@ export type ClaudeMessageInput = {
   messages: Array<{ role: 'user' | 'assistant'; content: ClaudeMessageContent }>;
   maxTokens?: number;
   system?: string;
-  singleAttempt?: boolean;
   reviewMode?: 'independent_review' | 'revision_review';
   cache?: CachePolicy;
 };
@@ -228,31 +231,38 @@ export class ClaudeProvider {
     this.#transport = options.fetch ? { fetch: options.fetch } : {};
   }
 
-  async listModels(ownerId: string): Promise<ClaudeModel[]> {
+  async listModels(ownerId: string, call?: Execution): Promise<ClaudeModel[]> {
+    call?.enter('credentials');
     return this.#vault.withCredential(ownerId, async credential => {
       try {
         const models: ClaudeModel[] = [];
-        for await (const model of createClient(credential, this.#transport).models.list()) models.push(modelSummary(model, credential.apiKey));
+        call?.enter('model_lookup');
+        const client = createClient(credential, this.#transport, call);
+        for await (const model of client.models.list({}, call ? { signal: call.signal } : {})) models.push(modelSummary(model, credential.apiKey));
         return models;
-      } catch (error) { throw safeError(error, 'metadata'); }
+      } catch (error) { call?.check(); throw safeError(error, 'metadata'); }
     });
   }
 
   async #withRequest<T>(ownerId: string, input: ClaudeMessageInput,
-    send: (client: Anthropic, prompt: ReturnType<typeof prepare>, maxTokens: number, safeText: (text: string) => string) => Promise<T>): Promise<T> {
+    call: Execution | undefined, send: (client: Anthropic, prompt: ReturnType<typeof prepare>, maxTokens: number, safeText: (text: string) => string) => Promise<T>): Promise<T> {
+    call?.check();
     const prompt = prepare(input);
     const { body } = prompt;
     const { model, maxTokens: requestedMaxTokens } = input;
     // Reject known oversize input before reading/decrypting a key or validating
     // it. With an omitted budget, only max_tokens remains unknown at this point.
     assertMessagesRequestSize({ ...body, ...(requestedMaxTokens === undefined ? {} : { max_tokens: requestedMaxTokens }), stream: true });
+    call?.enter('credentials');
     return this.#vault.withCredential(ownerId, async credential => {
       let phase: 'model' | 'message' = 'model';
       try {
-        const client = createClient(credential, this.#transport);
+        call?.check();
+        const client = createClient(credential, this.#transport, call);
         // A caller can choose the output allowance. With no choice, use the
         // provider's published model maximum instead of imposing a hidden cap.
-        const maxTokens = requestedMaxTokens ?? (await client.models.retrieve(model)).max_tokens;
+        if (requestedMaxTokens === undefined) call?.enter('model_lookup');
+        const maxTokens = requestedMaxTokens ?? (await client.models.retrieve(model, {}, call ? { signal: call.signal } : {})).max_tokens;
         if (maxTokens === null || maxTokens === undefined) throw new ProviderError('MAX_TOKENS_REQUIRED');
         const request = { ...body, max_tokens: maxTokens };
         // The resolved model maximum can add bytes near the limit. Check the
@@ -260,14 +270,15 @@ export class ClaudeProvider {
         assertMessagesRequestSize({ ...request, stream: true });
         phase = 'message';
         return await send(client, prompt, maxTokens, value => redact(value, credential.apiKey));
-      } catch (error) { throw safeError(error, phase); }
+      } catch (error) { call?.check(); throw safeError(error, phase); }
     });
   }
 
-  async estimate(ownerId: string, input: ClaudeMessageInput) {
-    return this.#withRequest(ownerId, input, async (client, { body, prefix }, maxTokens) => {
+  async estimate(ownerId: string, input: ClaudeMessageInput, call?: Execution) {
+    return this.#withRequest(ownerId, input, call, async (client, { body, prefix }, maxTokens) => {
       const count = async (messages: typeof body.messages) => {
-        const { input_tokens } = await client.messages.countTokens({ ...body, messages });
+        call?.enter('token_count');
+        const { input_tokens } = await client.messages.countTokens({ ...body, messages }, call ? { signal: call.signal } : {});
         if (!Number.isSafeInteger(input_tokens) || input_tokens < 0) throw new ProviderError('CLAUDE_RESPONSE_INVALID');
         return input_tokens;
       };
@@ -278,13 +289,17 @@ export class ClaudeProvider {
     });
   }
 
-  async message(ownerId: string, input: ClaudeMessageInput): Promise<ClaudeMessageResult> {
-    return this.#withRequest(ownerId, input, async (client, { body }, maxTokens, safeText) => {
+  async message(ownerId: string, input: ClaudeMessageInput, call?: Execution): Promise<ClaudeMessageResult> {
+    return this.#withRequest(ownerId, input, call, async (client, { body }, maxTokens, safeText) => {
       const request = { ...body, max_tokens: maxTokens };
-      const singleAttempt = input.singleAttempt || input.reviewMode !== undefined || (input.cache ?? 'off') !== 'off';
-      const message = await client.messages.stream(request, singleAttempt ? { maxRetries: 0 } : {}).finalMessage();
+      // A transport failure can follow a billable dispatch. Never replay it.
+      call?.enter('inference');
+      const message = await client.messages.stream(request, {
+        maxRetries: 0, ...(call ? { signal: call.signal } : {}),
+      }).finalMessage();
+      call?.check();
       const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
-      return {
+      const reply = {
         id: safeText(message.id), model: safeText(message.model),
         // Only visible text is returned. Thinking/signature blocks are neither
         // exposed to the caller nor stored as conversation messages.
@@ -299,6 +314,8 @@ export class ClaudeProvider {
           } } : {}),
         },
       };
+      call?.received(reply);
+      return reply;
     });
   }
 }

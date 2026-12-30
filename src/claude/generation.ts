@@ -10,7 +10,8 @@ import { prepareAttachments, type AttachmentOptions } from './attachments.js';
 import type { ClaudeProvider } from './provider.js';
 import { receipt } from './pricing.js';
 import { completed } from './review.js';
-import { bounded, RelayOutputError, result } from './results.js';
+import type { Execution } from './execution.js';
+import { result } from './results.js';
 
 const nonblank = z.string().min(1).refine(s => Boolean(s.trim()));
 const point = z.array(z.number()).length(3);
@@ -76,9 +77,9 @@ function pack(output: string | Buffer, name: string) {
 // Reserve the bounded render working set before inference. No cross-request
 // data, waiting queue or retry. Other tools are unaffected by a running job.
 let busy = false;
-export async function generateCad(args: Input, services: Services, id: string | number, signal: AbortSignal): Promise<CallToolResult> {
+export async function generateCad(args: Input, services: Services, call: Execution): Promise<CallToolResult> {
   const fail = (error: string, message: string, info: Record<string, unknown> = {}) =>
-    bounded({ isError: true, ...result({ ...info, status: 'failed', error, message }) }, id);
+    ({ isError: true, ...result({ ...info, status: 'failed', error, message }) });
   const invalid = inputError(args);
   if (invalid) return fail('CAD_INPUT_INVALID', invalid);
   if (busy) return fail('CAD_BUSY', 'This instance is already processing a CAD request. No inference started.');
@@ -86,35 +87,40 @@ export async function generateCad(args: Input, services: Services, id: string | 
   let info: Record<string, unknown> = {};
   try {
     const { files, source, mode, description, requirements, expected_bounds_mm, max_output_tokens } = args;
-    const { blocks, receipts } = files ? await prepareAttachments(files, {
+    if (files) call.enter('attachments');
+    const { blocks, receipts } = files ? await call.wait(prepareAttachments(files, {
+      signal: call.signal,
       publicOrigin: services.origin, ...(services.downloader ? { downloader: services.downloader } : {}),
-    }) : { blocks: [], receipts: [] };
+    })) : { blocks: [], receipts: [] };
     const base = source && receipts[source.attachment - 1];
     if (source && (!base || base.interpretation !== 'text' || !base.bytes)) return fail('CAD_INPUT_INVALID', 'The selected source must be nonempty OpenSCAD text.');
     if (source?.sha256 && source.sha256.toLowerCase() !== base?.sha256) return fail('CAD_HASH_MISMATCH', 'Check the selected source and its SHA-256.');
     const revision = source && base && { attachment: source.attachment, sha256: base.sha256 };
     const task = { mode, description, requirements, expected_bounds_mm, source: revision };
-    const worker = await readyWorker();
+    call.enter('cad_setup');
+    const worker = await call.wait(readyWorker());
     if (!worker) throw new CadError('CAD_WORKER_FAILED');
-    if (signal.aborted) throw new CadError('CAD_CANCELLED');
-    const reply = await services.provider.message(services.ownerId, {
-      model: args.model, system: instructions, singleAttempt: true,
+    const reply = await call.wait(services.provider.message(services.ownerId, {
+      model: args.model, system: instructions,
       messages: [{ role: 'user', content: [...blocks, { type: 'text', text: 'Design request\n' + JSON.stringify(task) }] }],
       ...(max_output_tokens !== undefined ? { maxTokens: max_output_tokens } : {}),
-    });
+    }, call));
     info = { mode, model: reply.model, stop_reason: reply.stopReason, usage: reply.usage, ...receipt(reply.model, reply.usage, 'off') };
     if (!completed(reply.stopReason)) return fail('CAD_INCOMPLETE', 'Claude did not complete the source. Nothing was rendered or returned.', info);
-    const mesh = await render(reply.text, signal, worker.runtime);
+    call.enter('render');
+    const mesh = await render(reply.text, call.signal, worker.runtime);
+    call.enter('validation');
     const validation = validateMesh(mesh, expected_bounds_mm);
+    call.enter('delivery');
     const artifacts = [pack(reply.text, args.output_name + '.scad')];
     if (args.exports.includes('stl')) artifacts.push(pack(mesh, args.output_name + '.stl'));
-    return bounded(result({
+    return result({
       ...info, status: 'validated', attachments: receipts, source: revision, engine,
       validation, artifacts: artifacts.map(a => a.metadata), delivery,
       limitations: 'Millimeters assumed. Checked rendering, binary layout, finite nondegenerate facets, paired opposite edges, positive signed volume and any explicit bounds. Intersections, design requirements, feature dimensions, fit and printability still require independent checks.',
-    }, artifacts.map(a => a.block)), id);
+    }, artifacts.map(a => a.block));
   } catch (error) {
-    if (error instanceof RelayOutputError) error = new CadError('CAD_OUTPUT_TOO_LARGE');
+    call.check();
     if (error instanceof CadError) return fail(error.code, error.message, info);
     throw error;
   } finally { busy = false; }
