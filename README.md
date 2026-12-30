@@ -69,7 +69,7 @@ inference check.
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review with JSON handoff and requested UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks and file receipts |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `targeted_revision`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks, optional revision comparison and file receipts |
 | `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
@@ -220,6 +220,19 @@ measurement, method, verdict and mesh digest. Unknown units or unsupported
 geometry yield `unverified`. Checking the bore adds no Claude call.
 Check other features, physical fit and printability independently.
 
+## Verify a targeted revision
+
+To fix an offset bore while keeping its diameter and the part's outer
+dimensions, use [`targeted_revision`](docs/M14-TARGETED.md) in an explicit
+`generate_cad` revision. Pin the original SCAD by SHA-256, select finding
+IDs from the review handoff and specify which dimensions to protect.
+This authorizes the isolated worker to render the original before inference.
+
+Read `comparison` to see how each check changed. A centered bore can still
+shrink from 6 mm to 5 mm. The report shows both the improvement in position
+and the regression in diameter. Keep the original and decide whether to adopt
+the candidate. An independent review requires a separate request.
+
 ## Stored state and key lifecycle
 
 The database contains opaque connection IDs, encrypted key envelopes, safe
@@ -328,6 +341,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M11 inspection and cross-sections of existing models](docs/M11-INSPECTION.md)
 - [M12 dimensional checks for a Z-aligned bore](docs/M12-BORE.md)
 - [M13 review handoffs and evidence across revisions](docs/M13-HANDOFF.md)
+- [M14 targeted CAD revisions and regression checks](docs/M14-TARGETED.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

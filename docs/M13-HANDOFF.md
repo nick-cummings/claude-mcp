@@ -115,6 +115,11 @@ For a **fresh blind review**, use `independent_review`, omit `revision`
 and provide a neutral question and current evidence. Keep earlier
 conclusions out of the question, context, attachments and filenames.
 
+For a requested change to a reviewed OpenSCAD file, use a
+[targeted CAD revision](M14-TARGETED.md). Select unresolved finding IDs
+from `handoff.findings` that cite the current source. A measured improvement
+leaves the original review and its findings intact.
+
 ## Interpret evidence and disagreements
 
 For each criterion, compare Claude's `claude_status` with `status` and

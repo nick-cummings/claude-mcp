@@ -5,6 +5,7 @@ import { buildHandoff, importHandoff, matchesBase, type Handoff } from '../src/c
 import { bounded, result, MAX_MCP_RESPONSE_BYTES } from '../src/claude/results.js';
 import { bindRevision, type Revision } from '../src/claude/revision.js';
 import { validateReview, type Report, type RevisionReport } from '../src/claude/review.js';
+import { selectTargets, targetedRevisionSchema } from '../src/claude/targeted.js';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const file = (bytes: string, file_name = 'notes.md'): AttachmentReceipt => ({
@@ -32,6 +33,50 @@ const revision: Revision = {
 };
 const id = original.findings[0]!.id;
 const next = [{ ...source[0]!, attachment: 2, detail: 'A second version.' }];
+
+describe('selection for a targeted revision', () => {
+  const box = { min: [0, 0, 0], max: [20, 20, 20], tolerance_mm: 0 };
+  const target = targetedRevisionSchema.parse({
+    handoff_json: JSON.stringify(original), finding_ids: [id], protected_dimensions: ['bounds'],
+  });
+
+  it('limits the design prompt to the named issue and explicitly protected checks', () => {
+    expect(selectTargets(target, old.sha256.toUpperCase(), box, undefined)).toEqual({
+      bytes: old.bytes, request: { protected_dimensions: ['bounds'],
+        findings: [{ id, issue: report.findings[0]!.issue, prior_status: 'open' }] },
+    });
+  });
+
+  it('requires a pin, unique known findings and applicable protections', () => {
+    expect(selectTargets(target, undefined, box, undefined)).toHaveProperty('error');
+    expect(selectTargets(target, current.sha256, box, undefined)).toHaveProperty('error');
+    expect(selectTargets(target, old.sha256, undefined, undefined)).toHaveProperty('error');
+    for (const change of [{ finding_ids: [] }, { protected_dimensions: [] }, { protected_dimensions: ['volume'] },
+      { approve: true }, { finding_ids: [id + ' '] }]) {
+      expect(targetedRevisionSchema.safeParse({ ...target, ...change }).success).toBe(false);
+    }
+    for (const finding_ids of [[id, id], ['unknown'], [id, 'other']]) {
+      expect(selectTargets({ ...target, finding_ids }, old.sha256, box, undefined)).toHaveProperty('error');
+    }
+    for (const protected_dimensions of [['bounds', 'bounds'], ['diameter'], ['bounds', 'depth']] as const) {
+      expect(selectTargets({ ...target, protected_dimensions: [...protected_dimensions] }, old.sha256, box, undefined))
+        .toHaveProperty('error');
+    }
+  });
+
+  it('rejects resolved issues and citations only to an older version, even with byte-identical source', () => {
+    const h = buildHandoff(report, requirements, [old, old], { ...prompt, answer }, revision);
+    const select = () => selectTargets({ ...target, handoff_json: JSON.stringify(h) }, old.sha256, box, undefined);
+    expect(select()).toHaveProperty('error');
+    h.findings[0]!.evidence[0]!.version = 'v2';
+    expect(select()).toHaveProperty('request');
+    Object.assign(h.findings[0]!, { status: 'resolved', next_step: null });
+    Object.assign(h.criteria[0]!, { status: 'satisfied', claude_status: 'satisfied' });
+    expect(importHandoff({ ...revision, base: revision.current, handoff_json: JSON.stringify(h) }, requirements))
+      .toMatchObject({ prior_findings: [] });
+    expect(select()).toHaveProperty('error');
+  });
+});
 
 describe('portable review evidence', () => {
   it('keeps the answer and file identities without transport identifiers or caller context', () => {
