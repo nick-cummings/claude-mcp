@@ -36,6 +36,7 @@ instructions.
 | M17 | [Check an assembly and its stops](M17-ASSEMBLY.md) | Permit a stop at the end of a slide, detect a tight guide mid-travel and include the fixed pair. |
 | M18 | [Check print profiles and assembly tolerances](M18-PRINT.md) | Catch an undersized wall, flag an overhang and show a nominally clear assembly losing its required gap. |
 | M19 | [Visual collision reports and animated assemblies](M19-VISUALIZATION.md) | Show a mid-slide violation in a PNG and GIF, preserve all pair results and withhold images when alignment is missing. |
+| M20 | [Correct measured CAD failures](M20-CORRECTION.md) | Fix a measured defect in one explicitly authorized revision. Withhold the candidate if any regression check fails or remains unverified. |
 
 ## Current architecture
 
@@ -162,6 +163,11 @@ An allowed nominal stop can remain unverified under that allowance.
 and optionally renders a sampled GIF. Measurements, signed travel and
 the certified interval remain available independently of the images.
 
+[M20](M20-CORRECTION.md) adds an optional correction to `generate_cad`.
+The relay measures a pinned original and sends Claude the failures and
+guard conditions. One candidate must pass every declared check against
+the same companion meshes and placements. Adoption stays with the user.
+
 ## Long-running requests
 
 [M9](M9-RELIABILITY.md) adds bounded production execution, cancellation,
@@ -182,9 +188,11 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. For M19, run the [visualization checks](M19-VISUALIZATION.md#release-check).
-   Verify mesh and image hashes, witness projections and zero inference
-   attempts in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
+5. For [M20](M20-CORRECTION.md), confirm that a stale pin and an already
+   passing target each stop without inference. Then request one correction
+   to a small slider, verify continuous clearance and print checks, and
+   compare source and mesh digests with the returned bytes. Confirm one
+   inference attempt in the [execution receipt](M9-RELIABILITY.md#reading-a-receipt).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact

@@ -33,11 +33,15 @@ function planPrint(args: Input) {
     if (!list || profile.min_wall_mm === undefined) throw new CadError('CAD_PRINT_INVALID');
     list.push(probe);
   }
-  // Reject overflow before downloading any files.
+  validateTolerance(profile, args);
+  return { probes, plan: planAssembly(args) };
+}
+
+// Reject overflow before downloading any files.
+export function validateTolerance(profile: Input['profile'], args: Pick<Input, 'rules' | 'required_gap_mm'>) {
   let largest = Math.max(profile.min_gap_mm ?? 0, profile.min_wall_mm ?? 0, args.required_gap_mm ?? 0);
   for (const rule of args.rules ?? []) if (rule.kind === 'clearance') largest = Math.max(largest, rule.required_gap_mm);
   withTolerance(largest, profile.surface_tolerance_mm);
-  return { probes, plan: planAssembly(args) };
 }
 
 export function checkCadPrint(args: Input, options: AttachmentOptions, call: Execution) {
