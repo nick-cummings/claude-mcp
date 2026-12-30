@@ -69,6 +69,7 @@ inference check.
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | New editable OpenSCAD source, requested binary STL, measured geometry and file receipts |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -150,9 +151,19 @@ cannot confirm a save or host a download. If the answer is incomplete or the
 host cannot verify or save it, ChatGPT should explain the issue and omit the
 link. See [file delivery](docs/M3-ATTACHMENTS.md#chatgpt-downloads-m31).
 
-Illustration rendering, CAD execution and validated STL/STEP generation remain
-later work. A review alone never triggers a model rebuild or replacement.
-See the [M3 attachment contract](docs/M3-ATTACHMENTS.md) and [roadmap](docs/IMPLEMENTATION.md).
+## Requested CAD generation
+
+For an explicit create or revise request, use [`generate_cad`](docs/M8-CAD.md).
+It makes one billed request, renders the new self-contained OpenSCAD source
+in isolation and validates the mesh before delivery. Set `exports` to `[]` for
+editable source alone or `["stl"]` to include a binary STL. For revisions, select
+the original .scad attachment, pin its hash when known and use a new output name.
+A review alone never rebuilds or replaces a model.
+
+Read `relay.cad` in connection status for the deployed worker check. The
+[CAD guide](docs/M8-CAD.md) covers the example request, local resource limits,
+validation scope and verification of downloads. Check feature dimensions and
+printability independently. STEP and rendered views remain future work.
 
 ## Stored state and key lifecycle
 
@@ -256,7 +267,8 @@ commit and build, then run the phase's small native checks using the existing co
 - [M5 context, caching and cost estimates](docs/M5-CONTEXT.md)
 - [M6 requests for missing evidence](docs/M6-EVIDENCE.md)
 - [M7 revision review and disagreement resolution](docs/M7-REVISIONS.md)
-- [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
+- [M8 requested OpenSCAD generation and validated exports](docs/M8-CAD.md)
+- [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
 

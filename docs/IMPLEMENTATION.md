@@ -24,7 +24,7 @@ instructions.
 | M5 | [Caller-provided context, caching, cost estimates, model capabilities](M5-CONTEXT.md) | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
 | M6 | [Structured requests for missing evidence](M6-EVIDENCE.md) | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
 | M7 | [Revision review and disagreement resolution](M7-REVISIONS.md) | Track resolved, disputed and new findings against known versions and independent tests. |
-| M8 | Requested artifact generation and validation | Return editable source and validated exports without altering originals. |
+| M8 | [Requested artifact generation and validation](M8-CAD.md) | Return editable source and validated exports without altering originals. |
 | M9 | Reliability for long jobs and operational hardening | Measure real timeouts, cancellation and retry behavior before deciding on job infrastructure. |
 
 ## Current architecture
@@ -40,6 +40,7 @@ email/password login, profile, password recovery, or external identity provider.
 | `src/account/` | Key-only connection and management pages; directory name retained to keep the change small |
 | `src/credentials/` | Connection-bound encryption, validated replacement, deletion races, lazy key validation |
 | `src/claude/` | Model metadata, explicit text history, request-scoped source/image attachments and visible response files |
+| `src/cad/` | Restricted OpenSCAD worker, fixed readiness sample and deterministic binary STL checks |
 | `src/runtime.ts` | Configuration aliases, database TLS, additive migrations, transactional key updates |
 | `src/probe.ts`, `src/download.ts` | Independent existing M0 file-transfer probe |
 
@@ -68,6 +69,7 @@ not assume a ChatGPT disconnect callback exists.
 | `list_claude_models` | `{}` | Available models, limits and capabilities through the connected key |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, cache activity, estimated cost, attachment receipts, an optional validated review with evidence requests and a requested embedded UTF-8 file |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | New editable OpenSCAD source, requested binary STL, measured geometry and file receipts |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional
@@ -89,17 +91,12 @@ documented lifecycle before this feature ships.
 
 ## Separate capability: requested generation or revision
 
-Add a generation tool only when an isolated CAD worker and artifact-return path
-are implemented and verified. Inputs should include the description, requirements,
-source/reference files, explicit create/revise mode, selected model, and requested
-output formats. Return editable source and only the requested exports, accompanied
-by deterministic validation and clear limitations.
-
-Prefer one supported parametric engine initially. Do not implement general shell
-execution, autonomous agent loops, multiple CAD engines, background queues, or
-stored project history before a concrete need arises. A worker may need temporary
-job state if measured hosting/client timeouts require it; that is a later design
-choice, not an implicit persistent account system.
+[M8](M8-CAD.md) adds a separate, explicitly requested OpenSCAD create or
+revise operation. It returns new editable source and only the requested
+validated export. The worker uses transient memory with a fixed lifetime.
+The service has no general command tool, project history, automatic repair
+loop, background queue or second CAD engine. Measure live timeouts and
+cancellation behavior before deciding on M9 infrastructure.
 
 ## Later maintenance
 
@@ -115,8 +112,8 @@ window or deployment expiry. Key validation checks freshness, not connection age
 3. After authorized merge, verify production commit/tree and build/migration outcome.
 4. Use the existing Production connection for a small status/model/text or file smoke
    appropriate to the change. No reconnect or key mutation for ordinary release checks.
-5. CAD execution/generation acceptance belongs to its later implementation phase.
+5. For M8, verify the deployed worker and run the [native generation and delivery check](M8-CAD.md#delivery-and-acceptance).
 
 Do not report SDK/browser simulation as native ChatGPT success, or successful
 Models metadata as proof of inference credits, CAD correctness, or artifact
-transport through the future Claude tool.
+transport through the native Claude tool.

@@ -560,6 +560,13 @@ describe('context, counting and caching', () => {
     expect(paths).toEqual(['/v1/messages/count_tokens', '/v1/messages/count_tokens']);
   });
 
+  it('does not retry a failed CAD generation', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('temporary', { status: 503 }));
+    const provider = await service(fetch);
+    await expect(provider.message('A', { ...prompt, singleAttempt: true, maxTokens: 5000 })).rejects.toMatchObject({ code: 'CLAUDE_UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('never retries a failed cache write or falls back to a different request', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('temporary', { status: 503 }));
     const provider = await service(fetch);
