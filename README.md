@@ -67,7 +67,7 @@ inference check.
 | --- | --- | --- |
 | `get_connection_status` | No arguments | Masked status, OAuth and validation timestamps, capabilities, and settings link. No provider request |
 | `list_claude_models` | No arguments | Available model IDs and limits; no generated answer |
-| `ask_claude` | `model`, `messages`; optional `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, model, stop reason, usage, attachment receipts, and explicitly requested UTF-8 response file |
+| `ask_claude` | `model`, `messages`, optional `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, attachment receipts, optional review and requested UTF-8 file |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -87,6 +87,20 @@ The output budget is the caller's choice. Without it the provider adapter uses
 the model's published maximum, or asks for a budget if none is published. It does
 not silently substitute a model or impose an additional output cap. Only visible
 answer text is returned; hidden thinking and signatures are not exposed.
+
+### Independent review
+
+Use `mode: "independent_review"` for a fresh assessment. Supply a list of
+`requirements`, one neutral user question and any relevant files. Leave out
+prior opinions, message history and `system`. For follow-ups, use the default
+`discussion` mode with the history you want Claude to see.
+
+Check `review.status` first. Only `valid` includes a report. Check its reasoning
+against the supplied evidence yourself. An `incomplete` or `malformed` response
+keeps the visible answer and explains the failure. See the
+[M4 request example and report format](docs/M4-REVIEWS.md).
+
+### Files
 
 M3 accepts multiple UTF-8 source/text files and PNG, JPEG, GIF or WebP images.
 Binary STL inputs receive a deterministic triangle-count/bounds summary for
@@ -201,13 +215,14 @@ enrollment, failed replacement, deletion, and OAuth code exchange. Protocol test
 cover PKCE, replay, client/resource isolation, refresh rotation, and revocation.
 The [M2.1 guide](docs/M2.1-DIAGNOSTICS.md) separates simulated clocks and provider responses from real client checks.
 PRs do not deploy or require manual checks. After merging, verify the production
-commit and build, then run one small native smoke using the existing connection.
+commit and build, then run the phase's small native checks using the existing connection.
 
 ## Documentation
 
 - [M2 implementation plan](docs/M2-CONNECTION-RELAY.md)
 - [M2 verification and native test steps](docs/M2-VERIFICATION.md)
 - [M3 source/image attachments and file return](docs/M3-ATTACHMENTS.md)
+- [M4 independent reviews](docs/M4-REVIEWS.md)
 - [Future collaboration and CAD roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
