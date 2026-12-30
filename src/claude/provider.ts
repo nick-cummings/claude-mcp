@@ -55,7 +55,7 @@ function safeError(error: unknown, phase: 'metadata' | 'model' | 'message'): Pro
 
 export type ProviderTransport = { fetch?: typeof globalThis.fetch };
 
-function createClient(credential: CredentialCandidate, transport: ProviderTransport, call?: Execution): Anthropic {
+function createClient(credential: CredentialCandidate & { version?: string }, transport: ProviderTransport, call?: Execution): Anthropic {
   const fetchImpl = transport.fetch ?? globalThis.fetch;
   return new Anthropic({
     apiKey: credential.apiKey,
@@ -77,7 +77,19 @@ function createClient(credential: CredentialCandidate, transport: ProviderTransp
       else headers.delete('anthropic-workspace-id');
       // Never forward an API key through a redirected provider request.
       call?.check();
-      if (new URL(requestUrl).pathname === '/v1/messages') call?.dispatch();
+      if (new URL(requestUrl).pathname === '/v1/messages') {
+        if (call?.job) {
+          if (!credential.version) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+          await call.job.dispatch(credential.version);
+        }
+        call?.dispatch();
+      } else if (call?.job) {
+        // Token counting also transmits user data. Check the lease and key
+        // version on each SDK attempt without recording a paid dispatch.
+        if (!credential.version) throw new ProviderError('CLAUDE_REQUEST_INVALID');
+        await call.job.authorize(credential.version);
+        call.check();
+      }
       return fetchImpl(input, { ...init, headers, redirect: 'error' });
     },
   });
@@ -290,6 +302,9 @@ export class ClaudeProvider {
   }
 
   async message(ownerId: string, input: ClaudeMessageInput, call?: Execution): Promise<ClaudeMessageResult> {
+    // Resume postprocessing from a durable final reply, never by replaying
+    // a Messages request. The worker supplies the same immutable input.
+    if (call?.job?.saved) return call.job.saved;
     return this.#withRequest(ownerId, input, call, async (client, { body }, maxTokens, safeText) => {
       const request = { ...body, max_tokens: maxTokens };
       // A transport failure can follow a billable dispatch. Never replay it.
@@ -315,6 +330,7 @@ export class ClaudeProvider {
         },
       };
       call?.received(reply);
+      if (call?.job) await call.job.checkpoint(reply);
       return reply;
     });
   }

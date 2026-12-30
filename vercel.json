@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": { "**": { "supportsCancellation": true } },
+  "crons": [{ "path": "/api/maintenance", "schedule": "0 1 * * *" }],
   "git": {
     "deploymentEnabled": {
       "**": false,

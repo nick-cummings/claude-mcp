@@ -15,6 +15,7 @@ import { PRODUCTION_DEADLINE_MS, type RequestScope } from './claude/execution.js
 import { runtimeFromEnvironment, type ClaudeRuntime } from './runtime.js';
 
 export type AppOptions = {
+  cronSecret?: string;
   bearerToken?: string; publicOrigin?: string; publicMode?: boolean;
   downloader?: Downloader;
   claude?: ClaudeRuntime;
@@ -39,7 +40,7 @@ export function createApp(options: AppOptions = {}) {
     publicOrigin = url.origin;
   }
   const publicMode = options.publicMode === true;
-  const phase = options.claude ? 'M20' : 'M0';
+  const phase = options.claude ? 'M21' : 'M0';
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
   app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase, description: 'Claude file and text relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
@@ -48,6 +49,14 @@ export function createApp(options: AppOptions = {}) {
   if (options.claude) {
     const runtime = options.claude;
     const urls = authUrls(runtime.origin);
+    app.get('/api/maintenance', async (req, res) => {
+      if (req.method !== 'GET' || !equalToken(req.get('authorization'), options.cronSecret)) {
+        res.status(401).json({ error: 'AUTHENTICATION_REQUIRED' });
+        return;
+      }
+      try { res.json(await runtime.maintenance.run()); }
+      catch { res.status(503).json({ error: 'MAINTENANCE_FAILED' }); }
+    });
     // SDK endpoint handlers own OAuth validation; no password or user-account routes.
     app.use(runtime.auth.router);
     app.get(['/.well-known/oauth-protected-resource/claude/mcp', '/.well-known/oauth-protected-resource'], async (_req, res) => {
@@ -90,10 +99,11 @@ export function createApp(options: AppOptions = {}) {
     // download references, not JSON/base64 in incoming tool arguments.
     app.use('/claude/mcp', express.json({ limit: 4_500_000 }));
     app.post('/claude/mcp', async (req, res) => {
-      const { connectionId, grantStatus }: AuthenticatedConnection = res.locals.identity;
+      const { connectionId, grantId, grantStatus }: AuthenticatedConnection = res.locals.identity;
       const scope: RequestScope = res.locals.scope;
       if (scope.signal.aborted) return;
-      const server = createClaudeServer({ ownerId: connectionId, grantStatus, ...runtime, request: scope,
+      const server = createClaudeServer({ ownerId: connectionId, grantId, grantStatus, ...runtime, request: scope,
+        lifecycle: runtime.maintenance.forOwner(connectionId),
         ...(options.downloader ? { downloader: options.downloader } : {}),
       });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
@@ -183,6 +193,7 @@ let claudeConfigurationError = false;
 try { configured = runtimeFromEnvironment(); }
 catch { claudeConfigurationError = true; /* Keep the independent probe usable; expose only a safe health flag. */ }
 export default createApp({
+  ...(process.env.CRON_SECRET ? { cronSecret: process.env.CRON_SECRET } : {}),
   ...(process.env.PROBE_BEARER_TOKEN ? { bearerToken: process.env.PROBE_BEARER_TOKEN } : {}),
   ...(process.env.PROBE_PUBLIC_ORIGIN ? { publicOrigin: process.env.PROBE_PUBLIC_ORIGIN } : {}),
   publicMode: process.env.PROBE_PUBLIC_MODE === 'true',

@@ -1,10 +1,19 @@
+import type { ClaudeMessageResult } from './provider.js';
 import type { Usage } from './pricing.js';
 
 // The production Express function allows 300 s. Leave time for cancellation,
 // worker teardown, final serialization and transport. No output token changes.
 export const PRODUCTION_DEADLINE_MS = 300_000 - 5_000;
 
+export type JobHooks = {
+  authorize: (version: string) => Promise<void>;
+  dispatch: (version: string) => Promise<void>;
+  checkpoint: (message: ClaudeMessageResult) => Promise<void>;
+  saved?: ClaudeMessageResult;
+};
+
 export type RequestScope = {
+  job?: JobHooks;
   signal: AbortSignal;
   started: number;
   timeoutMs?: number;
@@ -45,7 +54,14 @@ export class Execution {
   #sent = false;
   #response?: { model: string; stop_reason: string | null; usage: Usage };
 
+  readonly job: JobHooks | undefined;
+
   constructor(signal: AbortSignal, scope?: RequestScope) {
+    this.job = scope?.job;
+    if (scope?.job?.saved) {
+      this.#sent = true;
+      this.received(scope.job.saved);
+    }
     this.signal = AbortSignal.any([signal, this.#controller.signal, ...(scope ? [scope.signal] : [])]);
     if (scope?.timeoutMs !== undefined) {
       this.#end = scope.started + scope.timeoutMs;

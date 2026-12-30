@@ -44,7 +44,7 @@ export function mountAccountRoutes(app: Express, runtime: ClaudeRuntime): void {
       const requestId = typeof req.query.request === 'string' ? req.query.request : '';
       const enrollment = await auth.store.getEnrollment(requestId, readCookie(req, ENROLLMENT_COOKIE) ?? '');
       if (!enrollment) { errorPage(res.status(400), 'Restart this connection', 'Start Authenticate again from ChatGPT. This connection request is missing, expired, or belongs to a different browser.'); return; }
-      connectPage(res, enrollment);
+      connectPage(res, { ...enrollment, policy: runtime.maintenance.policy });
     } catch { errorPage(res.status(503), 'Connection temporarily unavailable', 'The connection service could not be reached. Please try again.'); }
   });
   app.get('/connection', async (req, res) => {
@@ -56,7 +56,7 @@ export function mountAccountRoutes(app: Express, runtime: ClaudeRuntime): void {
           : 'Add Claude MCP in ChatGPT and choose Authenticate to enter your Anthropic API key. There is no account to sign in to. If your previous browser session expired, reconnect and enter your key again.');
         return;
       }
-      managementPage(res, { expiresAt: current.expiresAt, status: await vault.status(current.connectionId), csrfToken: current.csrfToken });
+      managementPage(res, { policy: runtime.maintenance.policy, expiresAt: current.expiresAt, status: await vault.status(current.connectionId), csrfToken: current.csrfToken });
     } catch { errorPage(res.status(503), 'Settings temporarily unavailable', 'Your connection settings could not be loaded. Please try again.'); }
   });
   // Old bookmarks have a safe destination, but old account/auth APIs are gone.
