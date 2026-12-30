@@ -1,9 +1,10 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { boreSchema, checkBore } from '../cad/bore.js';
 import { validateMesh } from '../cad/mesh.js';
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH, SECTION_HEIGHT, SECTION_WIDTH } from '../cad/preview.js';
 import { createPreview } from '../cad/preview-job.js';
-import { engine, readyWorker } from '../cad/readiness.js';
+import { engine, readyBore, readyWorker } from '../cad/readiness.js';
 import { CadError, MAX_MESH_BYTES, RENDER_MS, render } from '../cad/render.js';
 import { checkPlane, createSection } from '../cad/section-job.js';
 import { sha256 } from '../fixtures.js';
@@ -20,6 +21,7 @@ export const inspectionSchema = z.object({
   format: z.enum(inspectionFormats).optional().describe('Defaults to binary_stl, which never executes source. Select openscad only with explicit permission to compile this .scad in isolation.'),
   expected_sha256: z.string().regex(/^[a-f0-9]{64}$/i).optional().describe('Pin the original file bytes when the SHA-256 is known. Checked before parsing or rendering.'),
   units: z.enum(inspectionUnits).optional().describe('Caller-declared native length unit. No rescaling or inference. Omit when unknown.'),
+  bore: boreSchema.optional().describe('Check one straight Z bore from the top of a convex extrusion in the declared model units. Unknown units or unsupported geometry leave the check unverified. Report bore.result separately from inspection status.'),
   preview: z.boolean().optional().describe('Include a three-view PNG by default. Set false for measurements or sections alone.'),
   sections: z.array(z.object({
     axis: z.enum(['x', 'y', 'z']),
@@ -44,6 +46,7 @@ export function inspectCad(args: Input, options: AttachmentOptions, call: Execut
     const file = args.files[0]!;
     const scad = format === 'openscad';
     if (scad && !/\.scad$/i.test(file.file_name ?? '')) throw new CadError('CAD_INPUT_INVALID');
+    if (args.bore && !await call.wait(readyBore())) throw new CadError('CAD_BORE_UNAVAILABLE');
     call.enter('attachments');
     const bytes = await call.wait(readAttachment(file, { ...options, signal: call.signal },
       scad ? MAX_MCP_RESPONSE_BYTES : MAX_MESH_BYTES));
@@ -71,7 +74,8 @@ export function inspectCad(args: Input, options: AttachmentOptions, call: Execut
     const measured = validateMesh(mesh);
     const bounds = measured.bounds_mm;
     for (const cut of sections) checkPlane(bounds, cut);
-    const meshHash = scad ? sha256(mesh) : digest;
+    const bore = args.bore && await checkBore(mesh, args.bore, units, () => call.check());
+    const meshHash = scad ? bore?.mesh_sha256 ?? sha256(mesh) : digest;
     const artifacts: ReturnType<typeof pack>[] = [];
     let encoded = 0;
     function addImage(png: Buffer, suffix: string) {
@@ -111,7 +115,7 @@ export function inspectCad(args: Input, options: AttachmentOptions, call: Execut
         opposite_edge_pairs: measured.opposite_edge_pairs, surface_area: measured.surface_area_mm2,
         signed_volume: measured.signed_volume_mm3,
       },
-      ...(views ? { preview: views } : {}), sections: cuts,
+      ...(bore ? { bore } : {}), ...(views ? { preview: views } : {}), sections: cuts,
       artifacts: artifacts.map(a => a.metadata), ...(artifacts.length ? { delivery } : {}),
       limitations: 'Original coordinates. Areas use squared units and volumes use cubed units. Units are never inferred. Intersections and overlapping solids can distort the measured area and the fill. Fine details may be invisible at image resolution. Selected cuts and images cannot certify internal clearance, dimensions between cuts or printability.',
       sharing: 'No provider call. Only on explicit request, make a separate billed ask_claude call with selected verified PNGs in files and selected measurements, mesh hash, units and limitations in context. Do not forward the original file automatically.',

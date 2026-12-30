@@ -1,6 +1,7 @@
 import pkg from '../../package.json' with { type: 'json' };
 import { MAX_MCP_RESPONSE_BYTES } from '../claude/results.js';
-import { getFixture, sha256 } from '../fixtures.js';
+import { checkBore } from './bore.js';
+import { boreFixture, getFixture, sha256 } from '../fixtures.js';
 import { createSection } from './section-job.js';
 import { createPreview } from './preview-job.js';
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from './preview.js';
@@ -60,10 +61,37 @@ export function readySection() {
   });
 }
 
+async function probeBore() {
+  const mesh = boreFixture();
+  validateMesh(mesh);
+  const report = await checkBore(mesh, {
+    axis: 'z', center: [0, 0], diameter: 6, through: true, tolerance: { center: 0.001, diameter: 0.001 },
+    min_clear_diameter: 6,
+  }, 'mm');
+  // A 6 mm nominal 48-gon should fail a 6 mm pin gauge.
+  const { center_x, center_y, diameter, through, min_clear_diameter } = report.criteria;
+  if (![center_x, center_y, diameter, through].every(c => c.result === 'pass') ||
+      min_clear_diameter?.result !== 'fail' || !('measurements' in report) ||
+      Math.abs(report.measurements.clear_diameter - 6 * Math.cos(Math.PI / 48)) > 0.00001) {
+    throw new Error('Unexpected test bore');
+  }
+  return { nominal_mm: report.measurements.diameter, clear_mm: report.measurements.clear_diameter,
+    through: report.measurements.through, mesh_sha256: report.mesh_sha256 };
+}
+
+let boreProbe: Promise<Awaited<ReturnType<typeof probeBore>> | null> | undefined;
+export function readyBore() {
+  return boreProbe ??= probeBore().catch(() => {
+    boreProbe = undefined;
+    return null;
+  });
+}
+
 export async function cadStatus() {
-  const [check, sample, slice] = await Promise.all([readyWorker(), readyPreview(), readySection()]);
+  const [check, sample, slice, bore] = await Promise.all([readyWorker(), readyPreview(), readySection(), readyBore()]);
   return {
     ready: Boolean(check), engine, cube_check: check?.sample ?? null,
+    bore_check: { ready: Boolean(bore), sample: bore },
     preview: { ready: Boolean(check && sample), cube_check: sample, timeout_ms: RENDER_MS,
       width_px: PREVIEW_WIDTH, height_px: PREVIEW_HEIGHT },
     inspection: { ready: Boolean(sample && slice), openscad_ready: Boolean(check && sample && slice),

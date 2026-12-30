@@ -26,6 +26,7 @@ const reasons = {
   CAD_PREVIEW_TIMEOUT: 'PNG preview exceeded the 30 second rendering deadline.',
   CAD_OUTPUT_TOO_LARGE: 'The mesh or encoded response exceeds the delivery budget. Reduce the model complexity.',
   CAD_MESH_INVALID: 'The binary STL failed geometry validation.',
+  CAD_BORE_UNAVAILABLE: 'The local bore checker did not pass its readiness check. No inference started.',
   CAD_BOUNDS_MISMATCH: 'The measured mesh bounds differ from the requested bounds beyond the given tolerance.',
 } as const;
 export class CadError extends Error {

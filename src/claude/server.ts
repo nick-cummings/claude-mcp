@@ -10,6 +10,7 @@ import { ClaudeProvider, ProviderError, type ClaudeMessageInput } from './provid
 import { fileSchema } from '../probe.js';
 import { MAX_BATCH_BYTES, MAX_FILE_BYTES, type Downloader } from '../download.js';
 import { AttachmentError, prepareAttachments } from './attachments.js';
+import { boreSchema } from '../cad/bore.js';
 import { CadError } from '../cad/render.js';
 import { Execution, RequestStopped, type RequestScope } from './execution.js';
 import { cadStatus } from '../cad/readiness.js';
@@ -84,7 +85,8 @@ export function createClaudeServer(options: {
       'Check execution.inference on a failure. An unknown outcome may incur charges. Never automatically repeat an inference after a timeout, cancellation or lost response.',
       'For an authorized existing model use inspect_cad without inference. Only select openscad for explicitly requested compilation of self-contained SCAD. Never send inspection evidence to Claude automatically.',
       'Use generate_cad only for explicit CAD creation or revision. Follow its delivery instructions for source and requested exports. Never overwrite inputs.',
-      'Before a requested CAD preview, compare relay.tool_requirements.cad_preview with the callable tool. If missing, stop before billing and refresh Claude MCP Production in ChatGPT Plugins.',
+      'Before a requested CAD preview or bore check, compare relay.tool_requirements.cad_preview or cad_bore_checks with the callable tool. If missing, stop before billing and refresh Claude MCP Production in ChatGPT Plugins.',
+      'For a requested bore check, match bore.mesh_sha256 to the mesh and report bore.result separately from mesh status. Distinguish nominal diameter from clear diameter. Never count unverified as a pass.',
       'Use revision_review to compare named versions with prior findings and caller-run tests. Pin known file hashes. Surface disputes and next steps. Never claim Claude ran a test.',
       'For valid review.report.evidence_requests follow review.evidence_handling. Decide locally within the original task permissions. No automatic action or follow-up.',
       'Use discussion for prior opinions and follow-ups. Verify conclusions separately. Report incomplete or malformed reviews without retrying.',
@@ -143,11 +145,14 @@ export function createClaudeServer(options: {
           cad_inspection: { tool: 'inspect_cad', arguments: Object.keys(inspectionSchema.shape),
             fields: { format: inspectionFormats, units: inspectionUnits } },
           cad_preview: { tool: 'generate_cad', fields: { preview: previewPolicies } },
+          cad_bore_checks: { tools: ['inspect_cad', 'generate_cad'], argument: 'bore',
+            fields: Object.keys(boreSchema.shape), axis: boreSchema.shape.axis.options },
           instructions: 'Compare the requested feature with your callable schema before billing. If missing, refresh Claude MCP Production in ChatGPT Plugins and check again.',
         },
         execution: { request_timeout_ms: options.request?.timeoutMs ?? null, max_inference_attempts: 1, background_jobs: false },
         capabilities: ['model_listing', 'text', 'explicit_history', 'system', 'max_output_tokens', 'source_attachments', 'image_attachments', 'multi_file', 'binary_stl_summary', 'text_file_return', 'independent_review', 'context', 'prompt_caching', 'cost_estimates', 'model_capabilities', 'evidence_requests', 'revision_review', 'execution_receipts', ...(cad.ready ? ['openscad_generation', 'validated_binary_stl'] : []), ...(cad.preview.ready ? ['cad_preview'] : []),
-          ...(cad.inspection.ready ? ['cad_inspection'] : []), ...(cad.inspection.openscad_ready ? ['openscad_inspection'] : [])],
+          ...(cad.inspection.ready ? ['cad_inspection'] : []), ...(cad.inspection.openscad_ready ? ['openscad_inspection'] : []),
+          ...(cad.bore_check.ready ? ['cad_bore_checks'] : [])],
         file_inputs: { max_file_bytes: MAX_FILE_BYTES, max_batch_bytes: MAX_BATCH_BYTES, persistence: 'request_memory_only' },
       },
       management: {
@@ -280,14 +285,14 @@ export function createClaudeServer(options: {
   }, (args, extra) => execute(extra, call => handle(args, call, false)));
   server.registerTool('generate_cad', {
     title: 'Create or revise an OpenSCAD model',
-    description: 'Only for explicit CAD generation. One billed Claude call creates new editable SCAD. The relay renders it in isolation, checks the mesh and returns requested exports and an optional PNG preview. Use a new output name. Follow delivery to verify, save and link each file. Checks cannot establish design intent or printability. No automatic retries.',
+    description: 'Only for explicit CAD generation. One billed Claude call creates new editable SCAD. The relay renders it in isolation, checks the mesh and returns requested exports and an optional PNG preview. Report optional Z bore checks separately from mesh validation. Use a new output name. Follow delivery to verify, save and link each file. Checks cannot establish design intent or printability. No automatic retries.',
     inputSchema: generationSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     _meta: fileMeta,
   }, (args, extra) => execute(extra, call => generateCad(args, options, call), 'cad'));
   server.registerTool('inspect_cad', {
     title: 'Inspect an existing CAD model',
-    description: 'Inspect one authorized binary STL without inference or regeneration. Optional isolated OpenSCAD compilation requires an explicit request. Return native-unit geometry, hashes, a three-view PNG and requested plane sections. Omit units when unknown. Follow delivery to verify and save images. No automatic sharing with Claude.',
+    description: 'Inspect one authorized binary STL without inference or regeneration. Optional isolated OpenSCAD compilation requires an explicit request. Return native-unit geometry, hashes, a three-view PNG, requested plane sections and optional Z bore checks. Omit units when unknown. Follow delivery to verify and save images. No automatic sharing with Claude.',
     inputSchema: inspectionSchema,
     annotations: { ...readonly, openWorldHint: true },
     _meta: fileMeta,
