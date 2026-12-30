@@ -15,6 +15,8 @@ const reasons = {
   CAD_RENDER_FAILED: 'OpenSCAD reported a warning, an error or no 3D output.',
   CAD_TIMEOUT: 'OpenSCAD exceeded the 30 second render deadline.',
   CAD_CANCELLED: 'The CAD request was cancelled.',
+  CAD_PREVIEW_FAILED: 'Could not produce the requested PNG preview.',
+  CAD_PREVIEW_TIMEOUT: 'PNG preview exceeded the 30 second rendering deadline.',
   CAD_OUTPUT_TOO_LARGE: 'The mesh or encoded response exceeds the delivery budget. Reduce the model complexity.',
   CAD_MESH_INVALID: 'The binary STL failed geometry validation.',
   CAD_BOUNDS_MISMATCH: 'The measured mesh bounds differ from the requested bounds beyond the given tolerance.',

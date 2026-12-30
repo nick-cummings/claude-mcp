@@ -69,7 +69,7 @@ inference check.
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | New editable OpenSCAD source, requested binary STL, measured geometry and file receipts |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry and file receipts |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -167,15 +167,22 @@ link. See [file delivery](docs/M3-ATTACHMENTS.md#chatgpt-downloads-m31).
 
 For an explicit create or revise request, use [`generate_cad`](docs/M8-CAD.md).
 It makes one billed request, renders the new self-contained OpenSCAD source
-in isolation and validates the mesh before delivery. Set `exports` to `[]` for
-editable source alone or `["stl"]` to include a binary STL. For revisions, select
+in isolation and validates the mesh before delivery. Set `exports` to `[]` to
+skip the STL or `["stl"]` to include it. For revisions, select
 the original .scad attachment, pin its hash when known and use a new output name.
 A review alone never rebuilds or replaces a model.
+
+For a [PNG preview](docs/M10-PREVIEWS.md), add `preview: "required"` to
+either request. The relay draws top, front and isometric views of the exact
+validated mesh without another Claude call. Use `"best_effort"` if the CAD
+files are still useful when the image cannot be delivered. Omit `preview`
+to skip the image. Check that the calling client exposes the requested option
+before starting a paid generation.
 
 Read `relay.cad` in connection status for the deployed worker check. The
 [CAD guide](docs/M8-CAD.md) covers the example request, local resource limits,
 validation scope and verification of downloads. Check feature dimensions and
-printability independently. STEP and rendered views remain future work.
+printability independently. STEP remains future work.
 
 ## Stored state and key lifecycle
 
@@ -281,6 +288,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M7 revision review and disagreement resolution](docs/M7-REVISIONS.md)
 - [M8 requested OpenSCAD generation and validated exports](docs/M8-CAD.md)
 - [M9 long requests and failure recovery](docs/M9-RELIABILITY.md)
+- [M10 previews of generated CAD models](docs/M10-PREVIEWS.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)

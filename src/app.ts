@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import express, { type ErrorRequestHandler } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { withoutOptionalPreview } from './claude/results.js';
 import { createProbeServer } from './probe.js';
 import { fixtureNames, getFixture } from './fixtures.js';
 import type { Downloader } from './download.js';
@@ -37,7 +39,7 @@ export function createApp(options: AppOptions = {}) {
     publicOrigin = url.origin;
   }
   const publicMode = options.publicMode === true;
-  const phase = options.claude ? 'M9' : 'M0';
+  const phase = options.claude ? 'M10' : 'M0';
 
   app.use((_req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next(); });
   app.get('/', (_req, res) => res.json({ name: 'claude-mcp', phase, description: 'Claude file and text relay with encrypted API keys and an independent file-transfer probe.', endpoint: '/mcp', claude_endpoint: '/claude/mcp', connection_url: '/connection', claude_configured: Boolean(options.claude), fixtures: fixtureNames, public_mode: publicMode }));
@@ -111,9 +113,19 @@ export function createApp(options: AppOptions = {}) {
         // The SDK can aggregate a JSON-RPC batch. Measure its complete HTTP
         // response, including JSON escaping and every embedded resource.
         if (body.length > MAX_MCP_RESPONSE_BYTES) {
-          const replies = JSON.parse(body.toString('utf8')) as { id: string | number | null } | Array<{ id: string | number | null }>;
-          const tooLarge = (reply: { id: string | number | null }) => ({ jsonrpc: '2.0', id: reply.id, error: { code: -32603, message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Some calls may already have incurred charges. Do not repeat automatically.' } });
-          body = Buffer.from(JSON.stringify(Array.isArray(replies) ? replies.map(tooLarge) : tooLarge(replies)), 'utf8');
+          type Reply = { id: string | number | null; result?: CallToolResult };
+          const replies = JSON.parse(body.toString('utf8')) as Reply | Reply[];
+          if (Array.isArray(replies)) {
+            // A preview can fit in its own reply but overflow the combined batch.
+            for (const entry of replies) {
+              if (entry.result?.structuredContent) entry.result = withoutOptionalPreview(entry.result);
+            }
+            body = Buffer.from(JSON.stringify(replies));
+          }
+          const tooLarge = (reply: Reply) => ({ jsonrpc: '2.0', id: reply.id, error: { code: -32603, message: 'The combined MCP reply exceeds Vercel’s 4.5 MB response limit. Some calls may already have incurred charges. Do not repeat automatically.' } });
+          if (body.length > MAX_MCP_RESPONSE_BYTES) {
+            body = Buffer.from(JSON.stringify(Array.isArray(replies) ? replies.map(tooLarge) : tooLarge(replies)), 'utf8');
+          }
           if (body.length > MAX_MCP_RESPONSE_BYTES) throw new Error('MCP error response exceeds host limit.');
         }
         response.headers.forEach((value, name) => res.setHeader(name, value));

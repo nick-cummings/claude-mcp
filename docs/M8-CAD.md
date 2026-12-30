@@ -31,7 +31,8 @@ source file and a binary STL with an explicit bounding box, send
 
 The tool returns editable `cube-v1.scad` plus `cube-v1.stl` on success. Use
 `exports: []` for editable source alone. Both paths render and validate the
-solid. STL is the only supported export. The output stem uses letters, digits,
+solid. STL is the only supported mesh export. Either path can also return an
+[optional PNG preview](M10-PREVIEWS.md). The output stem uses letters, digits,
 spaces, hyphens or underscores, starts with a letter or digit and fits a
 255-byte filename including the extension. Choose a name distinct from inputs.
 
