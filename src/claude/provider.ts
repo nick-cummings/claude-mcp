@@ -3,6 +3,7 @@ import type { ModelInfo } from '@anthropic-ai/sdk/resources/models';
 import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources/messages';
 import { normalizeCredential, type CredentialCandidate, type CredentialVault } from '../credentials/index.js';
 import { ProviderError } from './errors.js';
+import { reviewFormat, reviewSystem } from './review.js';
 export { ProviderError, type ProviderErrorCode } from './errors.js';
 
 const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
@@ -102,6 +103,7 @@ export type ClaudeMessageInput = {
   messages: Array<{ role: 'user' | 'assistant'; content: ClaudeMessageContent }>;
   maxTokens?: number;
   system?: string;
+  independentReview?: boolean;
 };
 
 export type ClaudeMessageResult = {
@@ -203,12 +205,16 @@ export class ClaudeProvider {
       throw new ProviderError('CLAUDE_REQUEST_INVALID');
     }
     if (input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 0)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
-    const { model, system, maxTokens: requestedMaxTokens } = input;
+    const { model, maxTokens: requestedMaxTokens } = input;
+    const system = input.independentReview ? reviewSystem : input.system;
     const messages = input.messages.map(message => {
       if (!message || !['user', 'assistant'].includes(message.role)) throw new ProviderError('CLAUDE_REQUEST_INVALID');
       return { role: message.role, content: messageContent(message.content) };
     });
-    const body = { model, messages, ...(system ? { system } : {}) };
+    const body = {
+      model, messages, ...(system ? { system } : {}),
+      ...(input.independentReview ? { output_config: { format: reviewFormat } } : {}),
+    };
     // Reject known oversize input before reading/decrypting a key or validating
     // it. With an omitted budget, only max_tokens remains unknown at this point.
     assertMessagesRequestSize({ ...body, ...(requestedMaxTokens === undefined ? {} : { max_tokens: requestedMaxTokens }), stream: true });
@@ -225,7 +231,7 @@ export class ClaudeProvider {
         // exact final body before inference without changing content or budget.
         assertMessagesRequestSize({ ...request, stream: true });
         phase = 'message';
-        const message = await client.messages.stream(request).finalMessage();
+        const message = await client.messages.stream(request, input.independentReview ? { maxRetries: 0 } : {}).finalMessage();
         const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
         return {
           id: redact(message.id, credential.apiKey), model: redact(message.model, credential.apiKey),

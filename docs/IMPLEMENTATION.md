@@ -20,7 +20,7 @@ instructions.
 | M2.1 | Connection diagnostics and live longevity and lifecycle checks | Observe refresh on the same grant and a separate stale-key check. Use disposable connections for mutation tests. |
 | M3 | [Source/image attachments, multi-file input, basic file return](M3-ATTACHMENTS.md) | Verify filenames and bytes through the authenticated relay and confirm which inputs Claude interpreted. |
 | M3.1 | [ChatGPT downloads](M3-ATTACHMENTS.md#chatgpt-downloads-m31) | Check the requested file against its receipt, save it in the host and link the saved copy. |
-| M4 | Collaboration modes and structured results | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
+| M4 | [Discussion and structured independent reviews](M4-REVIEWS.md) | Run independent positive and blind negative controls. Reject or flag malformed or partial output. |
 | M5 | Caller-provided context, caching, cost estimates, model capabilities | Compare cold and warm usage and estimates with actual receipts. Preserve explicit model and budget choices. |
 | M6 | Structured requests for missing evidence | ChatGPT can approve, fulfill or decline a request within the original task permissions. |
 | M7 | Revision review and disagreement resolution | Track resolved, disputed and new findings against known versions and independent tests. |
@@ -66,7 +66,7 @@ not assume a ChatGPT disconnect callback exists.
 | --- | --- | --- |
 | `get_connection_status` | `{}` | Masked status, renewal and validation diagnostics, relay version, capabilities, and settings URL. No provider call |
 | `list_claude_models` | `{}` | Available models/limits through the connected key |
-| `ask_claude` | `model`, `messages`, optional `system`, `max_output_tokens`, `files`, `output_file` | One requested reply with visible text, usage, file interpretation receipts, and an explicitly requested embedded UTF-8 response file |
+| `ask_claude` | `model`, `messages`, optional `mode`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | One reply with visible text, usage, attachment receipts, an optional validated review and a requested embedded UTF-8 file |
 
 No API key, owner ID, connection selector, or durable session ID is accepted from
 the model. Tool authorization selects the connection. Model IDs and optional

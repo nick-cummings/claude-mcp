@@ -42,7 +42,7 @@ type ProviderMessage = { role: 'user' | 'assistant'; content: string | Array<Tex
 type Tokens = { access_token: string; refresh_token: string };
 type RpcReply = { jsonrpc: '2.0'; id: string | number; result?: { isError?: boolean; structuredContent?: { text?: string } }; error?: { code: number; message: string } };
 
-describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('M3 attachments over authenticated HTTP and PostgreSQL', { timeout: 30_000 }, () => {
+describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews over authenticated HTTP and PostgreSQL', { timeout: 30_000 }, () => {
   const schema = `attachments_http_${randomUUID().replaceAll('-', '')}`;
   const clients: Client[] = [];
   const credentials = new Map<string, { reply: string; workspaceId?: string; stopReason?: string }>();
@@ -205,6 +205,11 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('M3 attachments over auth
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     expect(tool._meta).toMatchObject({ 'openai/fileParams': ['files'], securitySchemes: [{ type: 'oauth2', scopes: ['claude:interact'] }] });
     expect(tool.inputSchema.required).toEqual(expect.arrayContaining(['model', 'messages']));
+    expect(tool.inputSchema.required).not.toContain('mode');
+    expect(tool.inputSchema.required).not.toContain('requirements');
+    expect(tool.inputSchema.properties?.mode).toMatchObject({ enum: ['discussion', 'independent_review'] });
+    expect(tool.inputSchema.properties?.requirements).toMatchObject({ type: 'array', minItems: 1, items: { type: 'string' } });
+    expect(instructions).toMatch(/independent_review.*omit expected conclusions/i);
     expect(tool.inputSchema.required).not.toContain('files');
     expect(tool.inputSchema.required).not.toContain('output_file');
     expect(tool.inputSchema.properties?.files).toMatchObject({ type: 'array', minItems: 1, items: { type: 'object', properties: { download_url: { type: 'string' }, file_id: { type: 'string' }, mime_type: { type: 'string' }, file_name: { type: 'string' } } } });
@@ -218,6 +223,159 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('M3 attachments over auth
     expect(unauthenticated.status).toBe(401);
     expect(providerRequests.length).toBe(beforeProvider);
     expect(downloads.length).toBe(beforeDownloads);
+  });
+
+  const review = {
+    mode: 'independent_review',
+    requirements: ['20 mm cube', 'Centered 6 mm diameter through-hole along Z'],
+    messages: [{ role: 'user', content: 'Assess the supplied design against the requirements.' }],
+  };
+  const reportFile = { file_name: 'review.json', mime_type: 'application/json' };
+
+  it('sends the same neutral question for two isolated cube controls and returns only the respective reports', async () => {
+    const [a, b] = await Promise.all([linked('cube-A'), linked('cube-B')]);
+    const [clientA, clientB] = await Promise.all([connect(a.tokens.access_token), connect(b.tokens.access_token)]);
+    const controls = [[a, clientA, 0], [b, clientB, 2]] as const;
+    await Promise.all(controls.map(async ([connection, client, offset]) => {
+      const bytes = Buffer.from(`// mm\ndifference(){cube(20,center=true);translate([${offset},0,0]) cylinder(d=6,h=22,center=true);}`);
+      const input = file(bytes, 'part.scad', 'text/plain');
+      const evidence = [{ kind: 'source', attachment: 1, detail: `Cylinder diameter 6, height 22, center x=${offset}.` }];
+      const report = {
+        summary: offset ? 'Hole displaced by 2 mm.' : 'Both requirements satisfied.',
+        requirements: [
+          { id: 1, status: 'satisfied', evidence: [{ kind: 'source', attachment: 1, detail: 'cube(20,center=true)' }] },
+          { id: 2, status: offset ? 'violated' : 'satisfied', evidence },
+        ],
+        findings: offset ? [{ severity: 'high', issue: 'Bore displaced.', evidence, suggested_fix: 'Set translation to zero.' }] : [],
+        limitations: ['Source inspection only.'],
+      };
+      const reply = JSON.stringify(report);
+      credentials.get(connection.key)!.reply = reply;
+      const result = await ask(client, { ...review, files: [input], output_file: reportFile });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        text: reply, review: { status: 'valid', report }, attachments: [receipt(input, bytes, 'text')],
+        output_file: { ...reportFile, complete: true, sha256: hash(Buffer.from(reply)), delivery: { action: 'verify_save_link' } },
+      });
+      expect(result.content).toContainEqual({ type: 'resource', resource: expect.objectContaining({ text: reply, mimeType: 'application/json' }) });
+      const requests = messageRequests(connection.key);
+      expect(requests).toHaveLength(1);
+      const body = requests[0]!.body!;
+      expect(body).toMatchObject({
+        max_tokens: 400, stream: true, output_config: { format: { type: 'json_schema', schema: { additionalProperties: false } } },
+      });
+      const messages = body.messages as ProviderMessage[];
+      expect(messages).toHaveLength(1);
+      const blocks = messages[0]!.content as TextBlock[];
+      expect(blocks).toHaveLength(2);
+      expect(blocks[0]!.text).toContain(bytes.toString());
+      expect(JSON.parse(blocks[1]!.text)).toEqual({
+        question: review.messages[0]!.content,
+        requirements: review.requirements.map((requirement, i) => ({ id: i + 1, requirement })),
+        attachments: [{ attachment: 1, kind: 'source' }],
+      });
+      for (const excluded of [input.file_id, input.download_url, report.summary, 'review.json', '2 mm', 'cube-A', 'cube-B']) {
+        expect(JSON.stringify(body)).not.toContain(excluded);
+      }
+    }));
+    expect(messageRequests(a.key)[0]!.body!.system).toEqual(messageRequests(b.key)[0]!.body!.system);
+    expect(messageRequests(a.key)[0]!.body!.output_config).toEqual(messageRequests(b.key)[0]!.body!.output_config);
+  });
+
+  it('checks mixed evidence against this request even when filenames repeat', async () => {
+    const connection = await linked('mixed-evidence');
+    const client = await connect(connection.tokens.access_token);
+    const files = [
+      file(getFixture('marker.png')!.data, 'part.png', 'image/png'),
+      file(getFixture('marker.png')!.data, 'part.png', 'image/png'),
+      file(getFixture('cube.stl')!.data, 'part.stl', 'model/stl'),
+    ];
+    const evidence = [
+      { kind: 'visual_observation', attachment: 2, detail: 'No scale visible.' },
+      { kind: 'stl_summary', attachment: 3, detail: 'Units are unspecified.' },
+    ];
+    const report = {
+      summary: 'Scale unknown.', requirements: [{ id: 1, status: 'unverified', evidence }],
+      findings: [], limitations: ['Units unavailable.'],
+    };
+    credentials.get(connection.key)!.reply = JSON.stringify(report);
+    const args = { ...review, requirements: ['Check the physical size.'], files };
+    const valid = await ask(client, args);
+    expect(valid.structuredContent).toMatchObject({ review: { status: 'valid', report } });
+    const swapped = await ask(client, { ...args, files: [...files].reverse(), output_file: reportFile });
+    expect(swapped.structuredContent).toMatchObject({ review: { status: 'malformed' }, text: JSON.stringify(report) });
+    expect(swapped.structuredContent).not.toHaveProperty('review.report');
+    expect(swapped.structuredContent).not.toHaveProperty('output_file');
+    expect(messageRequests(connection.key)).toHaveLength(2);
+  });
+
+  it('supports a missing-evidence report and a subsequent ordinary discussion without automatic history', async () => {
+    const connection = await linked('unknown');
+    const client = await connect(connection.tokens.access_token);
+    const canary = `review-only-${randomUUID()}`;
+    const unknown = `Missing evidence ${randomUUID()}`;
+    canaries.add(canary);
+    canaries.add(unknown);
+    const report = {
+      summary: unknown,
+      requirements: [{ id: 1, status: 'unverified', evidence: [{ kind: 'missing', attachment: null, detail: 'No measured part supplied.' }] }],
+      findings: [], limitations: ['No physical measurement.'],
+    };
+    credentials.get(connection.key)!.reply = JSON.stringify(report);
+    const result = await ask(client, { ...review, requirements: [canary] });
+    expect(result.structuredContent).toMatchObject({ review: { status: 'valid', report } });
+    expect(result.structuredContent).not.toHaveProperty('output_file');
+    const first = messageRequests(connection.key)[0]!.body!;
+    expect(JSON.stringify(first.output_config)).not.toContain(canary);
+    expect(JSON.stringify(first.system)).not.toContain(canary);
+    expect(JSON.stringify(first.messages)).toContain(canary);
+    credentials.get(connection.key)!.reply = 'Discussing new measurements.';
+    const messages = [{ role: 'user', content: 'Review.' }, { role: 'assistant', content: 'No measurement.' }, { role: 'user', content: 'I measured 6 mm.' }];
+    const next = await ask(client, { mode: 'discussion', messages, system: 'Be brief.' });
+    expect(next.structuredContent).not.toHaveProperty('review');
+    const body = messageRequests(connection.key)[1]!.body!;
+    expect(body).toMatchObject({ messages, system: 'Be brief.' });
+    expect(body).not.toHaveProperty('output_config');
+    expect(JSON.stringify(body)).not.toContain(canary);
+    expect(JSON.stringify(body)).not.toContain(unknown);
+  });
+
+  it.each([
+    ['end_turn', 'malformed', 'This is not JSON.'],
+    ['end_turn', 'malformed', '{"summary":"missing fields"}'],
+    ['max_tokens', 'incomplete', '{"summary":'],
+    ['model_context_window_exceeded', 'incomplete', 'partial text'],
+    ['schema_enforcement_failed', 'malformed', '{}'],
+  ])('preserves the visible reply and usage for %s / %s without retries or downloads', async (stopReason, status, reply) => {
+    const connection = await linked('invalid-report');
+    const client = await connect(connection.tokens.access_token);
+    Object.assign(credentials.get(connection.key)!, { reply, stopReason });
+    const result = await ask(client, { ...review, files: [file(Buffer.from('cube(20);'), 'part.scad', 'text/plain')], output_file: reportFile });
+    expect(messageRequests(connection.key)).toHaveLength(1);
+    expect(result.structuredContent).toMatchObject({
+      text: reply, stop_reason: stopReason, review: { status, reason: expect.any(String) },
+      model: model.id, usage: { inputTokens: 12, outputTokens: 9 }, attachments: [{ file_name: 'part.scad' }],
+    });
+    expect(result.structuredContent).not.toHaveProperty('review.report');
+    expect(result.structuredContent).not.toHaveProperty('output_file');
+    expect(result.content).toHaveLength(1);
+  });
+
+  it('rejects ambiguous independent requests before downloading inputs or using the provider', async () => {
+    const connection = await linked('blind');
+    const client = await connect(connection.tokens.access_token);
+    const files = [file(Buffer.from('cube(20);'), 'part.scad', 'text/plain')];
+    const before = [downloads.length, providerRequests.length];
+    const prior = { role: 'assistant', content: 'I expect an off-center bore.' };
+    for (const args of [
+      { mode: 'independent_review' }, { ...review, requirements: [] }, { ...review, requirements: [' '] },
+      { ...review, mode: 'unknown' }, { ...review, mode: 'discussion' }, { requirements: review.requirements },
+      { ...review, messages: [prior] }, { ...review, messages: [prior, ...review.messages] },
+      { ...review, system: prior.content }, { ...review, messages: [{ role: 'user', content: '  ' }] },
+    ]) {
+      expect((await ask(client, { ...args, files })).isError).toBe(true);
+    }
+    expect([downloads.length, providerRequests.length]).toEqual(before);
   });
 
   it('preserves the text-only request, response fields and published default output allowance', async () => {
