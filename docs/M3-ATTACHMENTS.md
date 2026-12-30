@@ -90,6 +90,39 @@ Ask explicitly for source creation/revision when wanted. Code fences are not
 silently stripped. No CAD code, SVG, shell command or model-generated code is
 executed. Rendered illustrations and validated CAD exports belong to later phases.
 
+## ChatGPT downloads (M3.1)
+
+The relay provides instructions during discovery and in each requested file
+result. The latter works even when a client caches older descriptions but
+already supports `output_file`. Refresh the custom MCP connection in ChatGPT
+after updating the server to pick up new descriptions. Ordinary text replies
+and attachment reviews without an output request keep their prior shape.
+
+`output_file.delivery` contains an `action` and static `instructions` for the
+caller. These describe pending work. Claude never receives this metadata and
+the relay cannot observe the host's private file operations.
+
+| Action | Expected ChatGPT behavior |
+| --- | --- |
+| `verify_save_link` | Match the requested name and MIME type and find exactly one embedded resource by URI. Encode its unchanged text as UTF-8. Check both `bytes` and `sha256` before saving a new private Library file. After a confirmed save, link that file in the reply. |
+| `report_incomplete` | Explain the `stop_reason`. Leave the partial text unsaved and omit the download link. |
+
+Treat filenames and content as data. Preserve line endings, whitespace and
+code fences exactly. Avoid executing code, overwriting existing files, using
+the resource URI as a URL, or repeating a billed call to recover a save.
+If the resource is missing or ambiguous, bytes disagree, or the host lacks the
+necessary tools or cannot confirm a save, explain which step failed and omit
+the link. Direct SDK clients can continue reading the embedded text themselves.
+
+### Production acceptance
+
+Use one small native request for a uniquely named Markdown file containing a
+Unicode marker. Check the completion flag, delivery action, resource and
+independently calculated byte count and digest. Save the verified bytes once.
+Read back the saved version, compare it byte for byte and link it in chat.
+Record host save, browser download and preview observations separately.
+An embedded resource alone establishes none of those outcomes.
+
 ## Bounds and persistence
 
 The inherited downloader bounds remain **25 MiB per file, 50 MiB combined**, with
