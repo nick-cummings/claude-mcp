@@ -17,8 +17,30 @@ export function sha256(data: Uint8Array): string {
 function cube(): Buffer {
   const vertices = [[0,0,0], [20,0,0], [20,20,0], [0,20,0], [0,0,20], [20,0,20], [20,20,20], [0,20,20]];
   const faces = [[0,2,1], [0,3,2], [4,5,6], [4,6,7], [0,1,5], [0,5,4], [3,7,6], [3,6,2], [0,4,7], [0,7,3], [1,2,6], [1,6,5]];
+  return binaryFixture(vertices, faces, `${SYNTHETIC_MARKER} synthetic 20 mm cube; binary STL`);
+}
+
+// Internal readiness sample. A polygonal tube exercises the complete bore
+// check without a source compiler or adding a public download endpoint.
+export function boreFixture(): Buffer {
+  const vertices: number[][] = [], faces: number[][] = [];
+  const count = 48;
+  for (let i = 0; i < count; i++) {
+    const angle = 2 * Math.PI * i / count;
+    for (const [radius, z] of [[10, 0], [10, 20], [3, 20], [3, 0]] as const) {
+      vertices.push([radius * Math.cos(angle), radius * Math.sin(angle), z]);
+    }
+    for (let j = 0; j < 4; j++) {
+      const a = 4 * i, b = 4 * ((i + 1) % count), k = (j + 1) % 4;
+      faces.push([a + j, b + j, b + k], [b + k, a + k, a + j]);
+    }
+  }
+  return binaryFixture(vertices, faces, 'Synthetic hollow cylinder');
+}
+
+function binaryFixture(vertices: number[][], faces: number[][], header: string) {
   const out = Buffer.alloc(84 + faces.length * 50);
-  out.write(`${SYNTHETIC_MARKER} synthetic 20 mm cube; binary STL`);
+  out.write(header);
   out.writeUInt32LE(faces.length, 80);
   faces.forEach((face, index) => {
     const points = face.map(i => vertices[i]!);

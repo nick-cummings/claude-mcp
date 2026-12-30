@@ -87,8 +87,10 @@ of each edge, positive signed volume and nonzero extents. It reports area,
 volume and bounds with millimeters assumed. STL carries no unit declaration.
 If `expected_bounds_mm` is present, each of the six extremes must be within the
 given absolute tolerance. Free-text requirements are instructions to the
-model. These checks cannot prove the location of a hole, absence of
-self-intersections, mechanical fit, preservation of all features or printability.
+model. For a separate measured verdict on one vertical hole, add the optional
+[bore check](M12-BORE.md). Mesh validation alone cannot prove the location of a
+hole, absence of self-intersections, mechanical fit, preservation of all
+features or printability.
 
 ## Delivery and acceptance
 

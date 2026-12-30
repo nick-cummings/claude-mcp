@@ -44,7 +44,8 @@ const sectionRequest = {
 } as const
 ```
 
-Set `preview: false` and omit `sections` for measurements alone. Inspection
+Set `preview: false` and omit `sections` for measurements alone. Add
+[`bore`](M12-BORE.md) for a separate check of one vertical hole. Inspection
 uses a Boolean preview switch. The [generation policies](M10-PREVIEWS.md)
 apply only to `generate_cad`.
 

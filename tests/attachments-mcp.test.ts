@@ -231,10 +231,22 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(inspection.inputSchema.required).toEqual(['files']);
     expect(inspection.inputSchema.properties?.files).toMatchObject({ type: 'array', minItems: 1, maxItems: 1 });
     expect(inspection.inputSchema.properties?.format).toMatchObject({ enum: ['binary_stl', 'openscad'] });
+    for (const tool of [generation, inspection]) {
+      expect(tool.inputSchema.required).not.toContain('bore');
+      expect(tool.inputSchema.properties?.bore).toMatchObject({
+        type: 'object', additionalProperties: false,
+        required: expect.arrayContaining(['axis', 'center', 'diameter', 'through', 'tolerance']),
+        properties: { depth: { type: 'number' }, min_clear_diameter: { type: 'number' } },
+      });
+    }
     expect(status.structuredContent).toMatchObject({ relay: {
-      capabilities: expect.arrayContaining(['cad_inspection', 'openscad_inspection']),
-      cad: { inspection: { ready: true, section_check: { area: 400, loop_count: 1 }, provider_calls: 0 } },
-      tool_requirements: { cad_inspection: { tool: inspection.name, arguments: Object.keys(inspection.inputSchema.properties!) } },
+      capabilities: expect.arrayContaining(['cad_inspection', 'openscad_inspection', 'cad_bore_checks']),
+      cad: { inspection: { ready: true, section_check: { area: 400, loop_count: 1 }, provider_calls: 0 }, bore_check: { ready: true } },
+      tool_requirements: {
+        cad_inspection: { tool: inspection.name, arguments: Object.keys(inspection.inputSchema.properties!) },
+        cad_bore_checks: { tools: [inspection.name, generation.name], argument: 'bore', axis: ['z'],
+          fields: expect.arrayContaining(['axis', 'center', 'diameter', 'through', 'depth', 'tolerance', 'min_clear_diameter']) },
+      },
     } });
     expect(generation._meta).toEqual(tool._meta);
     expect(generation.inputSchema.required).toEqual(expect.arrayContaining(['model', 'mode', 'description', 'requirements', 'output_name', 'exports']));
@@ -279,6 +291,48 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
 
   const inspect = (client: Client, ref: FileReference, options: Record<string, unknown> = {}) =>
     client.callTool({ name: 'inspect_cad', arguments: { files: [ref], ...options } });
+
+  const bore = { axis: 'z', center: [10, 10], diameter: 6, through: true, tolerance: { center: 0.01, diameter: 0.01 } };
+
+  it('rejects invalid bore checks before downloading files or contacting the provider', async () => {
+    const a = await linked('bore-input');
+    const client = await connect(a.tokens.access_token);
+    const ref = file(getFixture('cube.stl')!.data, 'input.stl', 'model/stl');
+    const before = providerRequests.length, start = downloads.length;
+    for (const invalid of [
+      { axis: 'x' }, { center: [10] }, { diameter: 0 }, { min_clear_diameter: -1 }, { units: 'cm' },
+      { through: false }, { depth: 10 }, { tolerance: { center: 0, diameter: -1 } }, { tolerance: { center: 0 } },
+    ]) {
+      const args = { bore: { ...bore, ...invalid } };
+      expect((await cad(client, args)).isError).toBe(true);
+      expect((await inspect(client, ref, args)).isError).toBe(true);
+    }
+    expect(providerRequests).toHaveLength(before);
+    expect(downloads).toHaveLength(start);
+  });
+
+  it('blocks unavailable bore checks before billing and leaves ordinary CAD requests available', async () => {
+    const a = await linked('bore-readiness');
+    const client = await connect(a.tokens.access_token);
+    const ref = file(getFixture('cube.stl')!.data, 'part.stl', 'model/stl');
+    const probe = vi.spyOn(readiness, 'readyBore').mockResolvedValue(null);
+    try {
+      for (const reply of [await cad(client, { bore }), await inspect(client, ref, { bore })]) {
+        expect(reply).toMatchObject({ isError: true, structuredContent: {
+          status: 'failed', error: 'CAD_BORE_UNAVAILABLE', execution: { inference_attempts: 0 },
+        } });
+      }
+      expect(messageRequests(a.key)).toHaveLength(0);
+      const { data } = readInspection(await inspect(client, ref, { preview: false }));
+      expect(data).not.toHaveProperty('bore');
+      credentials.get(a.key)!.reply = 'cube(20);';
+      const legacy = await cad(client);
+      expect(legacy.structuredContent).toMatchObject({ status: 'validated' });
+      expect(legacy.structuredContent).not.toHaveProperty('bore');
+      expect(JSON.stringify(messageRequests(a.key)[0]!.body)).not.toContain('bore');
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally { probe.mockRestore(); }
+  });
 
   function readInspection(reply: Awaited<ReturnType<typeof inspect>>) {
     expect(reply.isError).not.toBe(true);
@@ -377,7 +431,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const input = Buffer.from('// Δ ' + randomUUID() + '\ndifference(){cube(20);translate([10,10,5])cylinder(d=6,h=22,$fn=48);}');
     const ref = file(input, 'blind.scad', 'text/plain');
     const before = providerRequests.length;
-    await readiness.readyWorker();
+    await Promise.all([readiness.readyWorker(), readiness.readyBore()]);
     const worker = vi.spyOn(renderer, 'render');
     try {
       expect(await inspect(client, ref)).toMatchObject({ isError: true, structuredContent: { error: 'CAD_MESH_INVALID' } });
@@ -387,6 +441,7 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(worker).not.toHaveBeenCalled();
       const reply = await inspect(client, ref, {
         expected_sha256: hash(input), format: 'openscad', units: 'mm', preview: false,
+        bore: { ...bore, through: false, depth: 15, tolerance: { ...bore.tolerance, depth: 0.01 } },
         sections: [{ axis: 'z', position: 1 }, { axis: 'z', position: 6 }],
       });
       const { data, images } = readInspection(reply);
@@ -394,6 +449,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(data.mesh.sha256).toBe(hash(await worker.mock.results[0]!.value));
       expect(data.mesh.sha256).not.toBe(hash(input));
       expect(data).toMatchObject({ input: { sha256: hash(input), bytes: input.length, format: 'openscad' },
+        bore: { result: 'pass', mesh_sha256: data.mesh.sha256,
+          criteria: { depth: { result: 'pass', measured: 15, mesh_sha256: data.mesh.sha256 } } },
         sections: [{ loop_count: 1, area: 400 }, { loop_count: 2 }] });
       expect(data.sections[1]!.area).toBeCloseTo(400 - 24 * 9 * Math.sin(Math.PI / 24), 4);
       expect(images).toHaveLength(2);
@@ -654,16 +711,32 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(JSON.stringify(messageRequests(b.key))).not.toContain(scad.trim());
   });
 
-  it('links the verified preview to the same mesh, with one provider call and one user render', async () => {
+  it('reports an ambiguous bore without retrying or losing a source-only export', async () => {
+    const a = await linked('bore-source');
+    const client = await connect(a.tokens.access_token);
+    const scad = 'difference(){cube(20);for(x=[5,15])translate([x,10,-1])cylinder(d=6,h=22,$fn=48);}';
+    credentials.get(a.key)!.reply = scad;
+    const reply = await cad(client, { bore, exports: [] });
+    expect(reply.isError).not.toBe(true);
+    expect(reply.structuredContent).toMatchObject({
+      status: 'validated', bore: { result: 'unverified', mesh_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      artifacts: [{ file_name: 'part-v2.scad', sha256: hash(Buffer.from(scad)) }],
+      execution: { inference_attempts: 1 },
+    });
+    expect(reply.content).toMatchObject([{ type: 'text' }, { resource: { text: scad } }]);
+    expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  it('retains the exact mesh and preview on a failed bore check and reproduces the result without inference', async () => {
     const a = await linked('cad-preview');
     const client = await connect(a.tokens.access_token);
     const scad = '// mm Δ\ndifference(){cube(20);translate([12,10,-1]) cylinder(d=6,h=22,$fn=48);}';
     credentials.get(a.key)!.reply = scad;
-    await Promise.all([readiness.readyWorker(), readiness.readyPreview()]);
+    await Promise.all([readiness.readyWorker(), readiness.readyPreview(), readiness.readyBore()]);
     const render = vi.spyOn(renderer, 'render');
     const preview = vi.spyOn(previews, 'createPreview');
     try {
-      const reply = await cad(client, { preview: 'required' });
+      const reply = await cad(client, { preview: 'required', bore });
       const { content } = reply as { content: Array<{ text?: string; resource?: { uri: string; mimeType: string; text?: string; blob?: string } }> };
       expect(content).toHaveLength(4);
       const [source, mesh, image] = content.slice(1).map(c => c.resource!);
@@ -678,6 +751,11 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       expect(reply.structuredContent).toMatchObject({
         status: 'validated', preview: { policy: 'required', status: 'included', mesh_sha256: hash(stl),
           width_px: png.readUInt32BE(16), height_px: png.readUInt32BE(20), views: ['top', 'front', 'isometric'] },
+        bore: { result: 'fail', mesh_sha256: hash(stl), criteria: {
+          center_x: { result: 'fail', expected: 10, measured: expect.closeTo(12, 4), mesh_sha256: hash(stl) },
+          diameter: { result: 'pass' }, through: { result: 'pass' },
+        } },
+        limitations: expect.stringContaining('bore.result'),
         artifacts: [
           { file_name: 'part-v2.scad', uri: source!.uri, sha256: hash(Buffer.from(scad)) },
           { file_name: 'part-v2.stl', uri: mesh!.uri, sha256: hash(stl) },
@@ -687,7 +765,20 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
       });
       expect(JSON.stringify(reply.structuredContent)).not.toContain(image!.blob);
       expect(messageRequests(a.key)).toHaveLength(1);
-      expect(JSON.stringify(messageRequests(a.key)[0]!.body)).not.toContain('preview');
+      const sent = messageRequests(a.key)[0]!.body!;
+      const design = ((sent.messages as ProviderMessage[])[0]!.content as TextBlock[]).at(-1)!.text;
+      expect(JSON.parse(design.slice(design.indexOf('\n') + 1))).toMatchObject({ bore });
+      expect(JSON.stringify(sent)).not.toContain('preview');
+
+      const before = providerRequests.length;
+      const ref = file(stl, 'saved.stl', 'model/stl');
+      const opts = { expected_sha256: hash(stl), preview: false, bore };
+      const reopened = readInspection(await inspect(client, ref, { ...opts, units: 'mm' }));
+      expect(reopened.data).toHaveProperty('bore', (reply.structuredContent as { bore: unknown }).bore);
+      const unknown = readInspection(await inspect(client, ref, opts));
+      expect(unknown.data).toMatchObject({ bore: { result: 'unverified', mesh_sha256: hash(stl) } });
+      expect(providerRequests).toHaveLength(before);
+      expect(render).toHaveBeenCalledOnce();
     } finally { preview.mockRestore(); render.mockRestore(); }
   });
 

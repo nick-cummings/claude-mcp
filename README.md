@@ -69,8 +69,8 @@ inference check.
 | `list_claude_models` | No arguments | Available model IDs, limits, image and structured output support, cache minimums |
 | `estimate_claude_request` | Same inputs as `ask_claude` except `output_file` | Count prepared input and estimate uncached, cold and warm costs without generation |
 | `ask_claude` | `model`, `messages`, optional `context`, `cache`, `mode`, `revision`, `requirements`, `system`, `max_output_tokens`, `files`, `output_file` | Visible answer, stop reason, usage, cache activity, estimated cost, attachment receipts, optional review and requested UTF-8 file |
-| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry and file receipts |
-| `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `output_name` | Geometry, hashes, optional PNG views and cross-sections. No provider call |
+| `generate_cad` | `mode`, `model`, `description`, `requirements`, `output_name`, `exports`, optional `preview`, `files`, `source`, `expected_bounds_mm`, `bore`, `max_output_tokens` | Editable OpenSCAD source, optional binary STL and PNG preview, measured geometry, requested bore checks and file receipts |
+| `inspect_cad` | One file in `files`, optional `format`, `expected_sha256`, `units`, `preview`, `sections`, `bore`, `output_name` | Geometry, hashes, optional bore checks, PNG views and cross-sections. No provider call |
 
 For a discussion, send earlier visible user/assistant turns in `messages` with
 the new question. The server does not keep a discussion transcript. For example:
@@ -195,8 +195,20 @@ before starting a paid generation.
 
 Read `relay.cad` in connection status for the deployed worker check. The
 [CAD guide](docs/M8-CAD.md) covers the example request, local resource limits,
-validation scope and verification of downloads. Check feature dimensions and
-printability independently. STEP remains future work.
+validation scope and verification of downloads. STEP remains future work.
+
+## Check a bore
+
+Add [`bore`](docs/M12-BORE.md) to either CAD tool to test one straight,
+Z-aligned hole in the validated mesh. Supply its XY center, nominal diameter,
+through or blind condition, tolerances and, for a blind hole, depth from
+the top. To check whether a round pin can fit geometrically, also specify
+`min_clear_diameter`. A faceted hole can be narrower than its nominal diameter.
+
+Read `bore.result` separately from tool status. Each criterion reports its
+measurement, method, verdict and mesh digest. Unknown units or unsupported
+geometry yield `unverified`. Checking the bore adds no Claude call.
+Check other features, physical fit and printability independently.
 
 ## Stored state and key lifecycle
 
@@ -304,6 +316,7 @@ commit and build, then run the phase's small native checks using the existing co
 - [M9 long requests and failure recovery](docs/M9-RELIABILITY.md)
 - [M10 previews of generated CAD models](docs/M10-PREVIEWS.md)
 - [M11 inspection and cross-sections of existing models](docs/M11-INSPECTION.md)
+- [M12 dimensional checks for a Z-aligned bore](docs/M12-BORE.md)
 - [Implementation and roadmap](docs/IMPLEMENTATION.md)
 - [M0 file-transfer plan](docs/M0-FILE-TRANSFER.md) and [measured compatibility](docs/COMPATIBILITY.md)
 - Historical [M1 setup](docs/M1-USER-KEYS.md) and [account design](docs/AUTH-AND-USER-KEYS.md)
