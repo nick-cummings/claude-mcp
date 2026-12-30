@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import * as renderer from '../src/cad/render.js';
+import * as previews from '../src/cad/preview-job.js';
 import * as readiness from '../src/cad/readiness.js';
 import { createApp } from '../src/app.js';
 import { AUTH_SCOPES, authUrls } from '../src/auth/index.js';
@@ -216,6 +217,14 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const tool = tools.find(candidate => candidate.name === 'ask_claude')!;
     const estimate = tools.find(candidate => candidate.name === 'estimate_claude_request')!;
     const generation = tools.find(candidate => candidate.name === 'generate_cad')!;
+    expect(generation.inputSchema.required).not.toContain('preview');
+    expect(generation.inputSchema.properties?.preview).toMatchObject({ enum: ['required', 'best_effort'] });
+    const status = await client.callTool({ name: 'get_connection_status', arguments: {} });
+    expect(status.structuredContent).toMatchObject({ relay: {
+      capabilities: expect.arrayContaining(['cad_preview']),
+      cad: { preview: { ready: true, cube_check: { mesh_sha256: hash(getFixture('cube.stl')!.data), bytes: expect.any(Number) } } },
+      tool_requirements: { cad_preview: { tool: generation.name, fields: { preview: ['required', 'best_effort'] } } },
+    } });
     expect(generation._meta).toEqual(tool._meta);
     expect(generation.inputSchema.required).toEqual(expect.arrayContaining(['model', 'mode', 'description', 'requirements', 'output_name', 'exports']));
     expect(generation.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
@@ -432,6 +441,162 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     expect(JSON.stringify(messageRequests(b.key))).not.toContain(scad.trim());
   });
 
+  it('links the verified preview to the same mesh, with one provider call and one user render', async () => {
+    const a = await linked('cad-preview');
+    const client = await connect(a.tokens.access_token);
+    const scad = '// mm Δ\ndifference(){cube(20);translate([12,10,-1]) cylinder(d=6,h=22,$fn=48);}';
+    credentials.get(a.key)!.reply = scad;
+    await Promise.all([readiness.readyWorker(), readiness.readyPreview()]);
+    const render = vi.spyOn(renderer, 'render');
+    const preview = vi.spyOn(previews, 'createPreview');
+    try {
+      const reply = await cad(client, { preview: 'required' });
+      const { content } = reply as { content: Array<{ text?: string; resource?: { uri: string; mimeType: string; text?: string; blob?: string } }> };
+      expect(content).toHaveLength(4);
+      const [source, mesh, image] = content.slice(1).map(c => c.resource!);
+      const stl = Buffer.from(mesh!.blob!, 'base64'), png = Buffer.from(image!.blob!, 'base64');
+      expect(source!.text).toBe(scad);
+      expect(image).toMatchObject({ uri: expect.stringMatching(/^claude-output:.*\/part-v2.png$/), mimeType: 'image/png' });
+      expect(png.toString('hex', 0, 8)).toBe('89504e470d0a1a0a');
+      expect(preview).toHaveBeenCalledOnce();
+      expect(preview.mock.calls[0]![0].equals(stl)).toBe(true);
+      expect(render).toHaveBeenCalledOnce();
+      expect(JSON.parse(content[0]!.text!)).toEqual(reply.structuredContent);
+      expect(reply.structuredContent).toMatchObject({
+        status: 'validated', preview: { policy: 'required', status: 'included', mesh_sha256: hash(stl),
+          width_px: png.readUInt32BE(16), height_px: png.readUInt32BE(20), views: ['top', 'front', 'isometric'] },
+        artifacts: [
+          { file_name: 'part-v2.scad', uri: source!.uri, sha256: hash(Buffer.from(scad)) },
+          { file_name: 'part-v2.stl', uri: mesh!.uri, sha256: hash(stl) },
+          { file_name: 'part-v2.png', uri: image!.uri, mime_type: 'image/png', bytes: png.length, sha256: hash(png) },
+        ],
+        execution: { inference_attempts: 1, phase_ms: { preview: expect.any(Number) } },
+      });
+      expect(JSON.stringify(reply.structuredContent)).not.toContain(image!.blob);
+      expect(messageRequests(a.key)).toHaveLength(1);
+      expect(JSON.stringify(messageRequests(a.key)[0]!.body)).not.toContain('preview');
+    } finally { preview.mockRestore(); render.mockRestore(); }
+  });
+
+  it('supports a preview on revision without delivering an STL or overwriting the input', async () => {
+    const a = await linked('cad-revise-preview');
+    const client = await connect(a.tokens.access_token);
+    const original = Buffer.from('cube(10);');
+    const scad = file(original, 'original.scad', 'text/plain');
+    credentials.get(a.key)!.reply = 'cube(20);';
+    const reply = await cad(client, { mode: 'revise', files: [scad], source: { attachment: 1 },
+      exports: [], preview: 'best_effort' });
+    expect(reply.structuredContent).toMatchObject({
+      source: { sha256: hash(original) }, preview: { status: 'included', mesh_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      artifacts: [{ file_name: 'part-v2.scad' }, { file_name: 'part-v2.png' }],
+    });
+    expect(reply.content).toHaveLength(3);
+    expect(JSON.stringify(reply)).not.toContain('part-v2.stl');
+    expect(files.get(scad.download_url)).toEqual(original);
+    expect(messageRequests(a.key)).toHaveLength(1);
+  });
+
+  it('blocks an unavailable required preview before billing and preserves legacy and best-effort CAD', async () => {
+    const a = await linked('cad-probe-failure');
+    credentials.get(a.key)!.reply = 'cube(20);';
+    const client = await connect(a.tokens.access_token);
+    const probe = vi.spyOn(readiness, 'readyPreview').mockResolvedValue(null);
+    try {
+      expect(await cad(client, { preview: 'required' })).toMatchObject({ isError: true, structuredContent: {
+        error: 'CAD_PREVIEW_FAILED', execution: { inference_attempts: 0 },
+      } });
+      expect(messageRequests(a.key)).toHaveLength(0);
+      const legacy = await cad(client);
+      expect(legacy.structuredContent).not.toHaveProperty('preview');
+      expect(legacy.content).toHaveLength(3);
+      expect(probe).toHaveBeenCalledOnce();
+      const partial = await cad(client, { preview: 'best_effort' });
+      expect(partial.structuredContent).toMatchObject({ status: 'validated', preview: { status: 'omitted', reason: 'CAD_PREVIEW_FAILED' } });
+      expect(partial.content).toHaveLength(3);
+      expect(messageRequests(a.key)).toHaveLength(2);
+    } finally { probe.mockRestore(); }
+  });
+
+  it('keeps mandatory files atomic on a preview timeout and never ignores a bounds mismatch', async () => {
+    const a = await linked('cad-preview-timeout');
+    const client = await connect(a.tokens.access_token);
+    credentials.get(a.key)!.reply = 'cube(20);';
+    await readiness.readyPreview();
+    const generate = previews.createPreview;
+    const job = vi.spyOn(previews, 'createPreview').mockImplementation((mesh, bounds, signal) => generate(mesh, bounds, signal, 0));
+    try {
+      const failed = await cad(client, { preview: 'required' });
+      expect(failed).toMatchObject({ isError: true, structuredContent: { error: 'CAD_PREVIEW_TIMEOUT',
+        usage: { outputTokens: 9 }, execution: { phase: 'preview', inference_attempts: 1 } } });
+      expect(failed.content).toHaveLength(1);
+      const partial = await cad(client, { preview: 'best_effort' });
+      expect(partial.structuredContent).toMatchObject({ status: 'validated',
+        preview: { status: 'omitted', reason: 'CAD_PREVIEW_TIMEOUT' }, execution: { inference_attempts: 1 } });
+      expect(partial.content).toHaveLength(3);
+      credentials.get(a.key)!.reply = 'cube(19);';
+      const mismatch = await cad(client, { preview: 'best_effort' });
+      expect(mismatch).toMatchObject({ isError: true, structuredContent: { error: 'CAD_BOUNDS_MISMATCH' } });
+      expect(mismatch.content).toHaveLength(1);
+      expect(job).toHaveBeenCalledTimes(2);
+      expect(messageRequests(a.key)).toHaveLength(3);
+    } finally { job.mockRestore(); }
+  });
+
+  it('honors the overall deadline during an optional preview and retains the paid receipt', async () => {
+    const a = await linked('cad-preview-deadline');
+    const client = await connect(a.tokens.access_token);
+    credentials.get(a.key)!.reply = 'cube(20);';
+    await Promise.all([readiness.readyWorker(), readiness.readyPreview()]);
+    const prior = app;
+    const render = vi.spyOn(renderer, 'render').mockResolvedValueOnce(getFixture('cube.stl')!.data);
+    const job = vi.spyOn(previews, 'createPreview').mockImplementationOnce(async (_, __, signal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      throw new renderer.CadError('CAD_PREVIEW_FAILED');
+    });
+    try {
+      app = createApp({ publicOrigin: origin, claude: runtime, requestTimeoutMs: 500 });
+      const failed = await cad(client, { preview: 'best_effort' });
+      expect(failed).toMatchObject({ isError: true, structuredContent: { error: 'RELAY_TIMEOUT', usage: { outputTokens: 9 },
+        execution: { phase: 'preview', inference: 'response_received', inference_attempts: 1 } } });
+      expect(failed.content).toHaveLength(1);
+      expect(messageRequests(a.key)).toHaveLength(1);
+    } finally { job.mockRestore(); render.mockRestore(); app = prior; }
+  });
+
+  it('counts JSON-RPC IDs and batch partners before omitting only an optional image on overflow', async () => {
+    const a = await linked('cad-preview-size');
+    credentials.get(a.key)!.reply = 'cube(20);';
+    // Leave room for the two smaller artifacts and both manifests. Exercise
+    // the actual PNG, not a lower limit or a mocked serialization.
+    const padding = 'z'.repeat(4_487_000);
+    const request = (id: string | number, preview: string) => ({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'generate_cad', arguments: { ...cadArgs, preview } },
+    });
+    const required = await rawRpc(a.tokens.access_token, request(padding, 'required'));
+    expect((required.json as RpcReply).result).toMatchObject({ isError: true, structuredContent: {
+      error: 'CAD_OUTPUT_TOO_LARGE', execution: { inference_attempts: 1 } } });
+    expect(required.text.includes('claude-output:')).toBe(false);
+    for (const batch of [false, true]) {
+      const single = request(batch ? 1 : padding, 'best_effort');
+      const partner = { jsonrpc: '2.0', id: padding, method: 'tools/call', params: { name: 'list_claude_models', arguments: {} } };
+      const response = await rawRpc(a.tokens.access_token, batch ? [single, partner] : single);
+      const replies = [response.json].flat();
+      expect(replies).toHaveLength(batch ? 2 : 1);
+      if (batch) expect(replies.find(r => r.id === padding)?.result?.structuredContent).toHaveProperty('models');
+      const reply = replies.find(r => r.id === single.id)?.result;
+      expect(reply?.structuredContent).toMatchObject({ status: 'validated',
+        preview: { status: 'omitted', policy: 'best_effort', reason: 'CAD_OUTPUT_TOO_LARGE' },
+        artifacts: [{ file_name: 'part-v2.scad' }, { file_name: 'part-v2.stl' }],
+        execution: { inference_attempts: 1 } });
+      const content = (reply as { content: TextBlock[] }).content;
+      expect(content).toHaveLength(3);
+      expect(JSON.parse(content[0]!.text)).toEqual(reply?.structuredContent);
+      expect(response.text.includes('part-v2.png')).toBe(false);
+      expect(Buffer.byteLength(response.text)).toBeLessThanOrEqual(4_500_000);
+    }
+    expect(messageRequests(a.key)).toHaveLength(3);
+  });
+
   it('binds a revision to the selected source, sends reference evidence and delivers only new source on request', async () => {
     const a = await linked('cad-revise');
     const client = await connect(a.tokens.access_token);
@@ -468,6 +633,8 @@ describe.runIf(Boolean(process.env.TEST_DATABASE_URL))('Attachments and reviews 
     const revise = { mode: 'revise', files: [scad], source: { attachment: 1 } };
     const before = downloads.length;
     for (const bad of [
+      { preview: true }, { preview: 'pdf' }, { exports: ['png'] },
+      { preview: 'required', files: [file(getFixture('marker.png')!.data, 'PART-V2.PNG', 'image/png')] },
       { ...revise, mode: 'create' }, { mode: 'revise' }, { ...revise, source: { attachment: 2 } },
       { ...revise, output_name: 'PART' }, { ...revise, output_name: '../part' }, { ...revise, output_name: 'a\\b' },
       { ...revise, output_name: 'x\n' }, { exports: ['step'] }, { exports: ['stl', 'stl'] }, { system: 'override' },
