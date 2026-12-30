@@ -23,6 +23,13 @@ const reportSchema = z.strictObject({
     suggested_fix: nonblank,
   })),
   limitations: z.array(nonblank),
+  evidence_requests: z.array(z.strictObject({
+    id: z.int().positive(),
+    requirement_ids: z.array(z.int().positive()).min(1),
+    kind: z.enum(['clarification', 'measurement', 'source', 'image', 'stl_summary']),
+    needed: nonblank,
+    reason: nonblank,
+  })),
 });
 
 // Send a static schema only. An SDK auto-parser could throw away the visible
@@ -37,6 +44,11 @@ export const reviewSystem = [
   'A visual_observation is visual only. An stl_summary provides only bounds and triangle count, with no units.',
   'Use kind prompt and attachment null for evidence in the question or caller context. A requirement alone is not evidence of compliance.',
   'For insufficient evidence use unverified, explain the limitation, and use kind missing with attachment null for missing material.',
+  'In evidence_requests ask for the smallest specific missing fact or artifact that would help assess an unverified requirement.',
+  'Give each request a unique positive integer id. List only relevant unverified requirement_ids, once each. Combine shared needs.',
+  'State what is needed and why. Ask for measurements with units, source text, images, limited STL summaries or clarifications.',
+  'Never request secrets, access, commands, URLs or unrelated material. Skip declined or explicitly unavailable evidence.',
+  'Use an empty evidence_requests array if no useful request remains. A request is not evidence.',
   'Report only supported issues with severity and actionable fixes. Use empty arrays for no findings or limitations.',
 ].join(' ');
 
@@ -90,6 +102,14 @@ export function validateReview(text: string, stopReason: string | null, count: n
   if (!report.requirements.every(row => referenced(row.evidence, attachments, row.status === 'unverified'))
       || !report.findings.every(row => referenced(row.evidence, attachments, false))) {
     return { status: 'malformed', reason: 'Invalid evidence kind or attachment reference for this request.' };
+  }
+  const unverified = new Set(report.requirements.filter(row => row.status === 'unverified').map(row => row.id));
+  const requests = new Set<number>();
+  for (const { id, requirement_ids: targets } of report.evidence_requests) {
+    if (requests.has(id) || new Set(targets).size !== targets.length || !targets.every(target => unverified.has(target))) {
+      return { status: 'malformed', reason: 'Use unique evidence request IDs and distinct unverified requirements per request.' };
+    }
+    requests.add(id);
   }
   return { status: 'valid', report };
 }
